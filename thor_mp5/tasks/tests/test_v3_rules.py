@@ -1,6 +1,7 @@
 """Offline checks for v3 pairs sampled from native metadata."""
 
 import copy
+import json
 import random
 import sys
 from pathlib import Path
@@ -21,6 +22,8 @@ from generate_tasks import (  # noqa: E402
     render_questions,
     room_can_fill,
     sample_pair,
+    verify_file,
+    verify_reason,
     write_summary,
 )
 from load_task import (  # noqa: E402
@@ -148,6 +151,42 @@ def test_v2_record_is_rejected():
         require_v3({"schema": "v2", "conditions": []})
 
 
+def test_state_targets_are_not_bread():
+    assert set(VOCAB["states"]) == {"Laptop", "Book", "Pan", "CellPhone"}
+    for seed in range(40):
+        for level in (1, 2, 3, 4):
+            if not room_can_fill(level, "kitchen", VOCAB, CACHE):
+                continue
+            pos, neg = sample_pair(random.Random(seed), level, "kitchen", VOCAB, CACHE, seed)
+            for episode in (pos, neg):
+                for cond in episode["conditions"]:
+                    if cond["dim"] == "state":
+                        assert episode["target_type"] == "Pan"
+
+
+def test_verify_fails_loudly(tmp_path, capsys):
+    pos, neg = sample_pair(random.Random(0), 1, "kitchen", VOCAB, CACHE, 0)
+    pos["pair_id"] = neg["pair_id"] = "good"
+    ok_path = tmp_path / "ok.jsonl"
+    ok_path.write_text(json.dumps(pos) + "\n" + json.dumps(neg) + "\n")
+    assert verify_file(ok_path, VOCAB, CACHE) == 0
+    assert capsys.readouterr().out.strip() == "VERIFY total=2 failed=0"
+
+    missing = dict(pos, pair_id="gone", polarity="pos", target_id="absent")
+    hidden = dict(pos, pair_id="shut", polarity="neg", target_id="apple", target_type="Apple")
+    unseen = dict(pos, pair_id="far", polarity="pos", target_id="bread-far", target_type="Bread")
+    bad_path = tmp_path / "bad.jsonl"
+    bad_path.write_text("".join(json.dumps(episode) + "\n" for episode in (missing, hidden, unseen)))
+    assert verify_file(bad_path, VOCAB, CACHE) == 1
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert lines == [
+        "VERIFY_FAIL gone pos missing",
+        "VERIFY_FAIL shut neg hidden",
+        "VERIFY_FAIL far pos not_visible",
+        "VERIFY total=3 failed=3",
+    ]
+
+
 def test_summary_states_the_judge_rule(tmp_path):
     path = tmp_path / "summary.md"
     write_summary(path, 10, [])
@@ -172,6 +211,7 @@ def _assert_episode(episode):
         if item["position"] == episode["start_pose"]["position"]
     )
     assert episode["target_id"] not in spot["visible"]
+    assert verify_reason(episode, VOCAB, CACHE) is None
 
 
 def _assert_spatial(episode):

@@ -49,7 +49,7 @@ rooms:
 # Pickupable types that show up in the 120-scene inventory.
 pickupable: [AlarmClock, Apple, BaseballBat, BasketBall, Book, Bottle, Bowl, Box, Bread, ButterKnife, CD, Candle, CellPhone, Cloth, CreditCard, Cup, DishSponge, Egg, Fork, HandTowel, Kettle, KeyChain, Knife, Ladle, Laptop, Lettuce, Mug, Newspaper, Pan, PaperTowelRoll, Pen, Pencil, PepperShaker, Pillow, Plate, Plunger, Potato, Pot, RemoteControl, SaltShaker, ScrubBrush, SoapBar, SoapBottle, Spatula, SprayBottle, Statue, TeddyBear, TennisRacket, ToiletPaper, Tomato, Vase, Watch, WateringCan, WineBottle]
 
-# Exactly these five object states. true_action makes the property true.
+# Object states a task may require. true_action makes the property true.
 states:
   Laptop:
     property: isOpen
@@ -61,11 +61,6 @@ states:
     true_action: OpenObject
     false_action: CloseObject
     text: open
-  Bread:
-    property: isSliced
-    true_action: SliceObject
-    false_action: null
-    text: sliced
   Pan:
     property: isDirty
     true_action: DirtyObject

@@ -44,7 +44,6 @@ REDISTRIBUTE_ORDER = ("kitchen", "living", "bedroom", "bathroom")
 OBJECT_DIMS = ("state", "support", "spatial")
 STATE_WORD = {
     "isOpen": "open",
-    "isSliced": "sliced",
     "isDirty": "dirty",
     "isToggled": "turned on",
 }
@@ -647,6 +646,55 @@ def read_cache(controller, vocab):
     return cache
 
 
+def verify_reason(episode, vocab, cache):
+    """Why this restored episode cannot show its target, or None when it can.
+
+    The target must still exist, must not be shut inside a closed container,
+    and must be visible from a reachable pose within visibility_m.
+    """
+    meta = cache.get(episode.get("scene"))
+    if not meta:
+        return "missing"
+    try:
+        objects = project_target(list(meta["objects"]), episode)
+    except (KeyError, TypeError):
+        return "missing"
+    target = find_by_id(objects, episode.get("target_id"))
+    if target is None:
+        return "missing"
+    closed = list(vocab.get("closed_containers") or [])
+    if shut_in_closed(target, objects, closed):
+        return "hidden"
+    limit = float(vocab.get("visibility_m", 1.0))
+    for spot in meta.get("reachable") or []:
+        if horizontal_distance(spot["position"], target["position"]) > limit:
+            continue
+        if episode["target_id"] in set(spot.get("visible") or []):
+            return None
+    return "not_visible"
+
+
+def verify_file(path, vocab, cache):
+    failed = 0
+    total = 0
+    with open(path) as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            total += 1
+            episode = json.loads(line)
+            reason = verify_reason(episode, vocab, cache)
+            if reason:
+                failed += 1
+                print(
+                    f"VERIFY_FAIL {episode.get('pair_id')} {episode.get('polarity')} {reason}",
+                    flush=True,
+                )
+    print(f"VERIFY total={total} failed={failed}", flush=True)
+    return 1 if failed else 0
+
+
 def dry_run(args, vocab, cache):
     rng = random.Random(args.seed)
     for index in range(args.dry_run):
@@ -660,7 +708,8 @@ def dry_run(args, vocab, cache):
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Sample v3 pairs from native scene metadata.")
-    parser.add_argument("--pairs-per-level", type=int, default=10)
+    parser.add_argument("--pairs-per-level", type=int, default=10,
+                        help="Full run: number of pairs to sample at each level.")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out", default="tasks_v3.jsonl")
     parser.add_argument("--vocab", default=str(Path(__file__).with_name("vocab.yaml")))
@@ -671,12 +720,17 @@ def parse_args():
     parser.add_argument("--max-retries", type=int, default=8)
     parser.add_argument("--dry-run", type=int, default=0, metavar="N",
                         help="Print N pairs (positive and negative) and exit.")
+    parser.add_argument("--verify", default="", metavar="FILE",
+                        help="Restore each episode in FILE. Exit 1 if a target is missing, hidden, or not visible within 1.0 m.")
     return parser.parse_args()
 
 
 def main():
     args = parse_args()
     vocab = load_named_vocab(args.vocab)
+    if args.verify:
+        path = args.metadata or str(default_fixture())
+        raise SystemExit(verify_file(args.verify, vocab, load_metadata(path)))
     if args.dry_run:
         path = args.metadata or str(default_fixture())
         dry_run(args, vocab, load_metadata(path))

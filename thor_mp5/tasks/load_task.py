@@ -22,7 +22,6 @@ DIM_ORDER = ("state", "support", "spatial", "context")
 ACTION_EFFECT = {
     "OpenObject": ("isOpen", True),
     "CloseObject": ("isOpen", False),
-    "SliceObject": ("isSliced", True),
     "DirtyObject": ("isDirty", True),
     "CleanObject": ("isDirty", False),
     "ToggleObjectOn": ("isToggled", True),
@@ -67,8 +66,7 @@ def load_vocab(path=None):
 
 
 def same_type(obj, target_type):
-    kind = obj.get("objectType") or ""
-    return kind == target_type or kind == f"{target_type}Sliced"
+    return (obj.get("objectType") or "") == target_type
 
 
 def _by_id(objects):
