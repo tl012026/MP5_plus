@@ -26,6 +26,23 @@ YAWS = (0, 90, 180, 270)
 ACTION_PICKUP = "PickupObject"
 ACTION_PUT = "PutObject"
 
+# Every controller.step action the task scripts issue, in check order.
+STEP_ACTIONS = (
+    "InitialRandomSpawn",
+    ACTION_PICKUP,
+    ACTION_PUT,
+    "SetObjectPoses",
+    "GetReachablePositions",
+    "Teleport",
+    "OpenObject",
+    "CloseObject",
+    "SliceObject",
+    "DirtyObject",
+    "CleanObject",
+    "ToggleObjectOn",
+    "ToggleObjectOff",
+)
+
 DIM_ORDER = ("state", "support", "spatial", "context")
 
 
@@ -364,17 +381,15 @@ def search_pose(controller, rng, positions, accept, max_distance=None, min_dista
 
 
 def object_poses(event):
-    """Prefer GetObjectPoses. Fall back to name/position/rotation from object metadata."""
-    returned = event.metadata.get("actionReturn")
-    if event.metadata.get("lastActionSuccess") and isinstance(returned, list) and returned:
-        if isinstance(returned[0], dict) and "objectName" in returned[0]:
-            return returned
+    """Pose list for SetObjectPoses, taken from the last event's object metadata."""
     poses = []
     for obj in event.metadata.get("objects") or []:
+        if not (obj.get("pickupable") or obj.get("moveable")):
+            continue
         poses.append({
-            "objectName": obj.get("name"),
-            "position": obj.get("position"),
-            "rotation": obj.get("rotation"),
+            "objectName": obj["name"],
+            "position": obj["position"],
+            "rotation": obj["rotation"],
         })
     return poses
 

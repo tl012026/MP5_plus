@@ -614,8 +614,7 @@ def try_once(controller, spec, seed, rng, vocab):
         **spec,
         "task_id": spec.get("task_id", spec["target_type"]),
     }, vocab)
-    pose_event = controller.step(action="GetObjectPoses")
-    poses = object_poses(pose_event if pose_event.metadata.get("lastActionSuccess") else controller.last_event)
+    poses = object_poses(controller.last_event)
     objects = controller.last_event.metadata["objects"]
     positions_reach = reachable_positions(controller)
     if not positions_reach:

@@ -17,6 +17,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from load_task import (
+    STEP_ACTIONS,
     horizontal_distance,
     load_vocab,
     make_controller,
@@ -107,6 +108,8 @@ class Session:
     def guard(self, scene, fn):
         try:
             return fn(self.controller)
+        except ValueError as exc:
+            return _failure(exc)
         except (TimeoutError, RuntimeError) as exc:
             self.restart(scene)
             return _failure(exc)
@@ -121,12 +124,38 @@ def _sees(controller, rng, positions, anchor, object_ids, min_px):
 
 def _open_scene(controller, scene):
     controller.reset(scene=scene)
-    event = controller.step(action="GetObjectPoses")
-    if not _ok(event):
-        raise RuntimeError(_error(event))
-    poses = object_poses(event)
+    poses = object_poses(controller.last_event)
     present = _by_type(controller.last_event.metadata["objects"])
     return poses, present
+
+
+def _call_action(controller, name):
+    event = controller.step(action=name)
+    message = "" if _ok(event) else _error(event)
+    if "Invalid action" in message:
+        return {"ok": False, "error": message}
+    return {"ok": True, "error": ""}
+
+
+def probe_actions(session, scene, names):
+    """Call each script action once. A missing action is recorded, not raised."""
+    found = {}
+    for name in names:
+        result = session.guard(scene, lambda controller, name=name: _call_action(controller, name))
+        if not isinstance(result, dict):
+            result = {"ok": False, "error": "unexpected result"}
+        found[name] = result
+    return found
+
+
+def _actions_field(actions):
+    missing = [
+        name for name, result in actions.items()
+        if isinstance(result, dict) and not result.get("ok") and "Invalid action" in str(result.get("error") or "")
+    ]
+    if not missing:
+        return "ok"
+    return ",".join(f"{name}:invalid" for name in missing)
 
 
 def _restore_poses(controller, poses):
@@ -225,11 +254,13 @@ def probe_spatial(controller, scene, vocab, rng):
 def probe_scene(session, scene, vocab, rng):
     session.restarts = 0
     started = time.monotonic()
+    actions = probe_actions(session, scene, STEP_ACTIONS)
     containment = probe_containment(session, scene, vocab, rng)
     spatial = session.guard(scene, lambda controller: probe_spatial(controller, scene, vocab, rng))
     if _is_failure(spatial):
         spatial = {"_error": spatial}
     return {
+        "actions": actions,
         "containment": containment,
         "spatial": spatial,
         "elapsed": time.monotonic() - started,
@@ -238,7 +269,7 @@ def probe_scene(session, scene, vocab, rng):
 
 
 def _empty():
-    return {"containment": {}, "spatial": {}, "scenes_done": []}
+    return {"containment": {}, "spatial": {}, "actions": {}, "scenes_done": []}
 
 
 def _load(path):
@@ -298,7 +329,8 @@ def _scene_line(scene, probed):
     return (
         f"SCENE {scene} secs={probed['elapsed']:.1f} contain_ok={ok}/{tried} "
         f"spatial={_spatial_count(probed['spatial'])} restarts={probed['restarts']} "
-        f"fail_reasons={_fail_reasons(probed['containment'])}"
+        f"fail_reasons={_fail_reasons(probed['containment'])} "
+        f"actions={_actions_field(probed['actions'])}"
     )
 
 
@@ -335,6 +367,7 @@ def run(args):
                 print(f"skip {scene}", flush=True)
                 continue
             probed = probe_scene(session, scene, vocab, rng)
+            data["actions"][scene] = probed["actions"]
             data["containment"][scene] = probed["containment"]
             data["spatial"][scene] = probed["spatial"]
             data["scenes_done"].append(scene)

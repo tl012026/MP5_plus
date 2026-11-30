@@ -27,6 +27,7 @@ from generate_tasks import (  # noqa: E402
 from load_task import (  # noqa: E402
     RoleError,
     check_roles,
+    object_poses,
     spatial_ambiguous,
     spatial_distractor_ok,
     spatial_target_ok,
@@ -254,6 +255,50 @@ def test_duplicate_feasibility_scene_is_an_error(tmp_path):
     second.write_text(json.dumps(body))
     with pytest.raises(SystemExit, match="duplicate scene"):
         load_feasibility([first, second])
+
+
+def test_pose_snapshot_keeps_pickupable_or_moveable():
+    class Event:
+        metadata = {
+            "objects": [
+                {"name": "apple", "pickupable": True, "moveable": False,
+                 "position": {"x": 1, "y": 0, "z": 0}, "rotation": {"x": 0, "y": 0, "z": 0}},
+                {"name": "fridge", "pickupable": False, "moveable": False,
+                 "position": {"x": 0, "y": 0, "z": 0}, "rotation": {"x": 0, "y": 0, "z": 0}},
+                {"name": "chair", "pickupable": False, "moveable": True,
+                 "position": {"x": 2, "y": 0, "z": 0}, "rotation": {"x": 0, "y": 1, "z": 0}},
+            ]
+        }
+
+    assert object_poses(Event()) == [
+        {"objectName": "apple", "position": {"x": 1, "y": 0, "z": 0}, "rotation": {"x": 0, "y": 0, "z": 0}},
+        {"objectName": "chair", "position": {"x": 2, "y": 0, "z": 0}, "rotation": {"x": 0, "y": 1, "z": 0}},
+    ]
+
+
+def test_invalid_action_is_recorded_without_restart():
+    from probe_feasibility import Session, _actions_field, probe_actions
+
+    class Controller:
+        def step(self, action):
+            if action == "Teleport":
+                raise ValueError("Invalid action: Teleport")
+            return type("Event", (), {"metadata": {"lastActionSuccess": True}})()
+
+        def stop(self):
+            raise AssertionError("controller was stopped")
+
+        def reset(self, scene):
+            raise AssertionError("controller was restarted")
+
+    session = Session.__new__(Session)
+    session.controller = Controller()
+    session.restarts = 0
+    found = probe_actions(session, "FloorPlan1", ("PickupObject", "Teleport"))
+    assert found["PickupObject"]["ok"] is True
+    assert found["Teleport"]["ok"] is False
+    assert session.restarts == 0
+    assert _actions_field(found) == "Teleport:invalid"
 
 
 def test_v1_record_is_rejected():
