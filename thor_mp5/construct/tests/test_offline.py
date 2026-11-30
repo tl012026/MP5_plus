@@ -102,7 +102,7 @@ def test_fixed_parsing():
 def test_active_status_and_round_cap():
     episode = _episode()
     image = Path("frames/a.jpg")
-    assert verify_active(episode, image, _http(_status(2)))["accept"] is False
+    assert verify_active(episode, image, _http(_status(2)))["accept"] is True
     assert verify_active(episode, image, _http(_status(0)))["accept"] is False
 
     questioner = []
@@ -110,11 +110,16 @@ def test_active_status_and_round_cap():
     def always_partial(messages, max_tokens):
         if isinstance(messages[-1]["content"], str):
             questioner.append(1)
-        return {"raw": _status(1), "prompt_tokens": 2, "completion_tokens": 2}
+            return {"raw": _status(1, question=f"q{len(questioner)}"), "prompt_tokens": 2, "completion_tokens": 2}
+        return {"raw": "Yes. It is dirty.", "prompt_tokens": 2, "completion_tokens": 2}
 
     exhausted = verify_active(episode, image, always_partial)
+    roles = [call["role"] for call in exhausted["log"]["calls"]]
     assert exhausted["accept"] is False
-    assert len(questioner) == ACTIVE_ROUNDS == 7
+    assert len(questioner) == ACTIVE_ROUNDS == 8
+    assert roles.count("questioner") == 8
+    assert roles.count("answerer") == 7
+    assert roles[-1] == "questioner"
 
 
 def test_two_state_questions_then_distance_is_accepted():
@@ -349,29 +354,41 @@ def _scripted_active(turns):
     return verify_active(episode, Path("frames/a.jpg"), exchange)
 
 
-def test_hedged_answer_needs_a_clear_reask():
-    assert answers_confirm(["it appears empty", "it is empty"]) is True
-    assert answers_confirm(["it appears empty", "it appears empty"]) is False
-    contrast = (
-        "Is the object you described definitely a bowl, and not another object "
-        "of similar shape such as a pot, pan, cup, plate or vase?"
-    )
-    confirmed = _scripted_active([
-        (1, "Is the bowl closest to you empty or filled?", "it appears empty"),
-        (1, "Is the bowl closest to you empty, or does it contain liquid?", "it is empty"),
-        (1, "How far is the bowl closest to you from the camera, in meters?", "1.0 m"),
-        (1, contrast, "Yes."),
+def test_status_2_accepts_a_history_that_says_appears():
+    result = _scripted_active([
+        (1, "Is the bowl closest to you empty or filled?", "Yes. It appears empty."),
         (2, "", ""),
     ])
-    assert confirmed["accept"] is True
-    rejected = _scripted_active([
-        (1, "Is the bowl closest to you empty or filled?", "it appears empty"),
-        (1, "Is the bowl closest to you empty, or does it contain liquid?", "it appears empty"),
-        (1, "How far is the bowl closest to you from the camera, in meters?", "1.0 m"),
-        (1, contrast, "Yes."),
-        (2, "", ""),
-    ])
-    assert rejected["accept"] is False
+    assert "appears" in result["log"]["calls"][1]["raw"]
+    assert result["accept"] is True
+
+
+def test_seven_answers_then_final_status_2():
+    episode = _episode()
+    cursor = {"n": 0}
+
+    def exchange(messages, max_tokens):
+        if isinstance(messages[-1]["content"], str):
+            cursor["n"] += 1
+            if cursor["n"] <= 7:
+                return {
+                    "raw": _status(1, question=f"q{cursor['n']}"),
+                    "prompt_tokens": 1, "completion_tokens": 1,
+                }
+            return {"raw": _status(2), "prompt_tokens": 1, "completion_tokens": 1}
+        return {"raw": "Yes. It appears empty.", "prompt_tokens": 1, "completion_tokens": 1}
+
+    result = verify_active(episode, Path("frames/a.jpg"), exchange)
+    roles = [call["role"] for call in result["log"]["calls"]]
+    assert cursor["n"] == 8
+    assert roles.count("answerer") == 7
+    assert result["accept"] is True
+
+
+def test_uncertain_twice_is_not_confirmed():
+    assert answers_confirm(["Uncertain.", "Uncertain."]) is False
+    assert answers_confirm(["Uncertain. It appears empty.", "No. It is filled."]) is False
+    assert answers_confirm(["Yes. It appears empty."]) is True
 
 
 def test_distance_estimates():
@@ -400,7 +417,7 @@ def test_approximate_distance_uses_the_number():
     assert distance_confirmed("about 1.0 meters") is True
     assert near["accept"] is True
     assert distance_confirmed("about 1.5 meters") is False
-    assert far["accept"] is False
+    assert far["accept"] is True
 
 
 def test_extra_body_is_sent_only_when_given():

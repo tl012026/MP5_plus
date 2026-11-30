@@ -9,9 +9,8 @@ from pathlib import Path
 from build_general import phrase_parts, type_word
 
 # MP5's activate_perception loop is `while True` and has no round cap.
-# The questioner prompt allows at most 7 questions on one image.
-ACTIVE_ROUNDS = 7
-_HEDGES = ("appears", "seems", "looks like", "about", "approximately", "probably", "likely", "might")
+# The questioner prompt allows 7 answered questions, then one final status.
+ACTIVE_ROUNDS = 8
 _PROMPTS = Path(__file__).resolve().parents[1] / "prompts"
 
 
@@ -96,25 +95,23 @@ def dashscope_client():
     return OpenAI(api_key=key, base_url=base_url)
 
 
-def is_hedged(text):
-    low = (text or "").lower()
-    return any(term in low for term in _HEDGES)
-
-
-def is_negative(text):
-    import re
-    return bool(re.search(r"\b(no|not|isn't|isnt|aren't|arent|doesn't|doesnt|cannot|can't)\b", (text or "").lower()))
+def _starts(text, label):
+    body = (text or "").lstrip().lower()
+    if not body.startswith(label):
+        return False
+    rest = body[len(label):]
+    return rest == "" or not rest[0].isalpha()
 
 
 def answers_confirm(answers):
-    """A hedge or a negative does not confirm. One re-ask may still confirm."""
+    """Rule (7): a leading Uncertain needs one re-ask. A second Uncertain or No does not confirm."""
     if not answers:
         return False
-    if not is_hedged(answers[0]) and not is_negative(answers[0]):
-        return True
+    if not _starts(answers[0], "uncertain"):
+        return not _starts(answers[0], "no")
     if len(answers) < 2:
         return False
-    return not is_hedged(answers[1]) and not is_negative(answers[1])
+    return not _starts(answers[1], "uncertain") and not _starts(answers[1], "no")
 
 
 def distance_confirmed(text):
@@ -122,56 +119,6 @@ def distance_confirmed(text):
     import re
     numbers = [float(value) for value in re.findall(r"(\d+(?:\.\d+)?)\s*(?:meters|meter|m)\b", (text or "").lower())]
     return bool(numbers) and all(value < 1.5 for value in numbers)
-
-
-def _pairs(observations):
-    pairs = []
-    for block in observations or []:
-        question, _, answer = block.partition("\n")
-        if question.startswith("Q: "):
-            question = question[3:]
-        if answer.startswith("A: "):
-            answer = answer[3:]
-        pairs.append((question.strip(), answer.strip()))
-    return pairs
-
-
-def _is_distance_question(question):
-    low = question.lower()
-    return "how far" in low or "meter" in low or "distance" in low
-
-
-def _is_contrastive(question):
-    low = question.lower()
-    return "definitely" in low and ("similar shape" in low or "not another" in low)
-
-
-def _clear_yes(answer):
-    import re
-    if is_hedged(answer) or is_negative(answer):
-        return False
-    return bool(re.search(r"\byes\b", (answer or "").lower()))
-
-
-def history_allows_stop(observations):
-    pairs = _pairs(observations)
-    if not any(_is_distance_question(question) and distance_confirmed(answer) for question, answer in pairs):
-        return False
-    if not any(_is_contrastive(question) and _clear_yes(answer) for question, answer in pairs):
-        return False
-    index = 0
-    while index < len(pairs):
-        question, answer = pairs[index]
-        if _is_distance_question(question):
-            index += 1
-            continue
-        if is_hedged(answer) or is_negative(answer):
-            if index + 1 >= len(pairs) or is_hedged(pairs[index + 1][1]) or is_negative(pairs[index + 1][1]):
-                return False
-            index += 2
-        else:
-            index += 1
-    return True
 
 
 def _status_code(exc):
@@ -355,11 +302,9 @@ def verify_active(episode, frame, http=None, client=None, model=None, extra_body
             parse_fail = True
             break
         if status == 2:
-            accept = history_allows_stop(observations)
+            accept = True
             break
-        if status in (0, 3):
-            break
-        if round_index == ACTIVE_ROUNDS - 1:
+        if status in (0, 3) or round_index == ACTIVE_ROUNDS - 1:
             break
         answered = _timed(answer, [
             {"role": "system", "content": answerer},
