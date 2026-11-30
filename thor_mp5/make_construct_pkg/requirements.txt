@@ -1,0 +1,4 @@
+ai2thor==5.0.0
+numpy>=1.24
+Pillow>=10.1
+requests>=2.28
