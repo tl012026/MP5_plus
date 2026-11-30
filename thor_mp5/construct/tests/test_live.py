@@ -233,6 +233,67 @@ def test_move_without_progress_marks_the_goal_seen(tmp_path, monkeypatch):
     assert no_progress == 1
 
 
+def test_grid_steps_reach_a_corner_then_scan(tmp_path, monkeypatch):
+    import math
+    import numpy
+    import run_live
+
+    corner = {"x": 0.0, "y": 0.9, "z": 1.0}
+    monkeypatch.setattr(
+        run_live, "shortest_corners",
+        lambda c, ev, target: [{"x": 0.0, "y": 0.9, "z": 0.0}, corner],
+    )
+
+    class Controller:
+        def __init__(self):
+            self.actions = []
+            self.pos = {"x": 0.0, "y": 0.9, "z": 0.0}
+            self.yaw = 0.0
+
+        def step(self, action=None, **kw):
+            self.actions.append((action, kw.get("moveMagnitude")))
+            if action == "Teleport":
+                self.pos = {axis: float(kw["position"][axis]) for axis in "xyz"}
+                self.yaw = float(kw["rotation"]["y"])
+            elif action == "RotateRight":
+                self.yaw = (self.yaw + float(kw["degrees"])) % 360.0
+            elif action == "RotateLeft":
+                self.yaw = (self.yaw - float(kw["degrees"])) % 360.0
+            elif action == "MoveAhead":
+                yaw = math.radians(self.yaw)
+                self.pos["x"] += 0.25 * math.sin(yaw)
+                self.pos["z"] += 0.25 * math.cos(yaw)
+            frame = numpy.zeros((2, 2, 3), dtype="uint8")
+            event = type("Event", (), {})()
+            event.frame = frame
+            event.instance_masks = {}
+            event.metadata = {
+                "lastActionSuccess": True,
+                "agent": {"position": dict(self.pos), "rotation": {"y": self.yaw}},
+                "objects": [],
+            }
+            return event
+
+    controller = Controller()
+    sim = type("Sim", (), {"c": controller})()
+    start = {
+        "position": {"x": 0.0, "y": 0.9, "z": 0.0},
+        "rotation": {"x": 0.0, "y": 0.0, "z": 0.0},
+        "horizon": 30,
+        "standing": True,
+    }
+    _rows, reason, _n_goals, _seen_frac, no_progress = run_live.explore(
+        sim, {"id": "t", "roles": {"target": "Mug|1"}}, [corner], start, tmp_path, 50,
+    )
+    moves = [magnitude for action, magnitude in controller.actions if action == "MoveAhead"]
+    assert moves == [0.25, 0.25, 0.25, 0.25]
+    assert no_progress == 0
+    assert reason == "explored"
+    move_at = [i for i, (action, _magnitude) in enumerate(controller.actions) if action == "MoveAhead"]
+    after = [action for action, _magnitude in controller.actions[move_at[-1] + 1:]]
+    assert after == ["RotateRight"] * 6
+
+
 def json_text(row):
     import json
     return json.dumps(row)

@@ -12,7 +12,8 @@ from pathlib import Path
 import build_general as bg
 
 SEE_RANGE = 0.75
-STEP_M = 0.33
+GRID_STEP = 0.25
+ARRIVE_M = 0.125
 SCAN_DEG = 60
 FOV = 60.0
 START_M = 2.0
@@ -213,9 +214,6 @@ def explore(sim, task, reachable, start, frame_dir, max_steps):
         goal = min(frontier, key=lambda i: math.hypot(reach[i]["x"] - x, reach[i]["z"] - z))
         n_goals += 1
         corners = shortest_corners(c, ev, reach[goal])
-        if not corners:
-            seen.add(goal)
-            continue
         abandon = False
         for cp in corners[1:]:
             before = ev
@@ -226,11 +224,16 @@ def explore(sim, task, reachable, start, frame_dir, max_steps):
                     return finish("max_steps")
             x, z, _yaw = agent_pose(ev)
             distance = math.hypot(cp["x"] - x, cp["z"] - z)
-            while distance > 0.05:
+            while distance >= ARRIVE_M:
                 origin_x, origin_z = x, z
-                hit_budget = step("MoveAhead", moveMagnitude=min(STEP_M, distance))
+                hit_budget = step("MoveAhead", moveMagnitude=GRID_STEP)
                 x, z, _yaw = agent_pose(ev)
-                if math.hypot(x - origin_x, z - origin_z) < 0.05:
+                moved = math.hypot(x - origin_x, z - origin_z)
+                if not ev.metadata["lastActionSuccess"]:
+                    if hit_budget:
+                        return finish("max_steps")
+                    break
+                if distance >= ARRIVE_M and moved < 0.05:
                     no_progress_moves += 1
                     if hit_budget:
                         return finish("max_steps")
@@ -238,8 +241,6 @@ def explore(sim, task, reachable, start, frame_dir, max_steps):
                     break
                 if hit_budget:
                     return finish("max_steps")
-                if not ev.metadata["lastActionSuccess"]:
-                    break
                 distance = math.hypot(cp["x"] - x, cp["z"] - z)
             if abandon:
                 break
