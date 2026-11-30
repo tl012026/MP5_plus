@@ -99,3 +99,115 @@ def test_active_status_and_round_cap():
     exhausted = verify_active(episode, image, always_partial)
     assert exhausted["accept"] is False
     assert len(questioner) == ACTIVE_ROUNDS == 5
+
+
+def test_retry_on_429_then_success_is_not_retried():
+    from types import SimpleNamespace
+    import verifiers
+
+    class Limit(Exception):
+        status_code = 429
+
+    class Completions:
+        def __init__(self):
+            self.n = 0
+
+        def create(self, **kwargs):
+            self.n += 1
+            if self.n == 1:
+                raise Limit()
+            message = SimpleNamespace(content="ok")
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=message)],
+                usage=SimpleNamespace(prompt_tokens=4, completion_tokens=3),
+            )
+
+    completions = Completions()
+    client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    sleeps = []
+    messages = [{"role": "user", "content": "hello"}]
+    first = verifiers.complete(
+        client, "qwen3-vl-plus", messages, "fixed", sleep=sleeps.append,
+    )
+    assert completions.n == 2
+    assert first["raw"] == "ok"
+    assert first["role"] == "fixed"
+    assert first["prompt_tokens"] == 4
+    assert sleeps == [2.0]
+    verifiers.complete(client, "qwen3-vl-plus", messages, "questioner", sleep=sleeps.append)
+    assert completions.n == 3
+    assert sleeps == [2.0]
+
+
+def test_image_is_sent_as_jpeg_base64(tmp_path):
+    import base64
+    from types import SimpleNamespace
+    import verifiers
+
+    image = tmp_path / "frame.jpg"
+    image.write_bytes(b"\xff\xd8\xff\xd9")
+    seen = {}
+
+    class Completions:
+        def create(self, **kwargs):
+            seen.update(kwargs)
+            message = SimpleNamespace(content="ok")
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=message)],
+                usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1),
+            )
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+    verifiers.complete(
+        client, "qwen3-vl-plus",
+        [{"role": "user", "content": [
+            {"type": "image_path", "path": str(image)},
+            {"type": "text", "text": "question"},
+        ]}],
+        "answerer",
+        sleep=lambda _delay: None,
+    )
+    url = seen["messages"][0]["content"][0]["image_url"]["url"]
+    assert url.startswith("data:image/jpeg;base64,")
+    assert base64.b64decode(url.split(",", 1)[1]) == image.read_bytes()
+    assert seen["temperature"] == 0
+    assert seen["stream"] is False
+    assert seen["extra_body"] == {"enable_thinking": False}
+    assert seen["model"] == "qwen3-vl-plus"
+
+
+def _blank(accepted):
+    return accepted, {
+        "calls": [{"role": "fixed", "raw": "x", "prompt_tokens": 1, "completion_tokens": 1, "latency": 0.0}],
+        "tokens": 2, "latency": 0.0, "raw": "x", "rounds": 1,
+        "decision": "stop" if accepted else "continue", "parse_fail": False,
+    }
+
+
+def test_ids_filter(tmp_path):
+    keep = _episode()
+    keep["id"] = "keep"
+    drop = _episode()
+    drop["id"] = "drop"
+    src = tmp_path / "episodes.jsonl"
+    src.write_text(json.dumps(keep) + "\n" + json.dumps(drop) + "\n")
+    rows = score(src, "fixed", tmp_path / "out.jsonl", ids=["keep"], decide=lambda episode, item: _blank(True))
+    assert [row["id"] for row in rows] == ["keep"]
+
+
+def test_max_frames_cap_is_not_judged(tmp_path):
+    src = tmp_path / "episodes.jsonl"
+    src.write_text(json.dumps(_episode()) + "\n")
+    capped = score(
+        src, "fixed", tmp_path / "capped.jsonl", max_frames=1,
+        decide=lambda episode, item: _blank(False),
+    )[0]
+    assert capped["outcome"] == "capped"
+    assert capped["frames_sent"] == 1
+    assert len(capped["log"]) == 1
+    judged = score(
+        src, "fixed", tmp_path / "judged.jsonl", max_frames=1,
+        decide=lambda episode, item: _blank(True),
+    )[0]
+    assert judged["outcome"] == "success"
+    assert judged["stop_step"] == 1

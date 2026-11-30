@@ -1,4 +1,4 @@
-"""Offline verifiers. Tests pass their own HTTP function; nothing here calls the network unless that function is the default one."""
+"""Offline verifiers. Tests inject a client; the default client is built only when a run asks for one."""
 
 import base64
 import json
@@ -8,11 +8,6 @@ from pathlib import Path
 
 from build_general import phrase_parts, type_word
 
-MODEL = "qwen/qwen3-vl-8b-instruct"
-URL = "https://openrouter.ai/api/v1/chat/completions"
-PROVIDER = {"order": ["parasail"], "allow_fallbacks": False}
-FIXED_MAX_TOKENS = 64
-ACTIVE_MAX_TOKENS = 512
 # MP5's activate_perception loop is `while True` and has no round cap.
 ACTIVE_ROUNDS = 5
 _PROMPTS = Path(__file__).resolve().parents[1] / "prompts"
@@ -71,7 +66,7 @@ def _prompt(name):
     return (_PROMPTS / name).read_text()
 
 
-def _wire_messages(messages):
+def wire_messages(messages):
     wired = []
     for message in messages:
         content = message["content"]
@@ -81,68 +76,117 @@ def _wire_messages(messages):
         parts = []
         for part in content:
             if part.get("type") == "image_path":
-                path = str(part["path"])
-                mime = "jpeg" if path.lower().endswith((".jpg", ".jpeg")) else "png"
-                encoded = base64.b64encode(Path(path).read_bytes()).decode()
-                parts.append({"type": "image_url", "image_url": {"url": f"data:image/{mime};base64,{encoded}"}})
+                encoded = base64.b64encode(Path(part["path"]).read_bytes()).decode()
+                parts.append({
+                    "type": "image_url",
+                    "image_url": {"url": f"data:image/jpeg;base64,{encoded}"},
+                })
             else:
                 parts.append(part)
         wired.append({"role": message["role"], "content": parts})
     return wired
 
 
-def openrouter_http(messages, max_tokens):
-    import requests
+def dashscope_client():
+    from openai import OpenAI
+    return OpenAI(
+        api_key=os.environ["DASHSCOPE_API_KEY"],
+        base_url=os.environ["DASHSCOPE_BASE_URL"],
+    )
 
-    key = os.environ["OPENROUTER_API_KEY"]
-    body = {
-        "model": MODEL,
-        "provider": PROVIDER,
-        "temperature": 0,
-        "seed": 0,
-        "max_tokens": max_tokens,
-        "usage": {"include": True},
-        "messages": _wire_messages(messages),
-    }
+
+def _status_code(exc):
+    status = getattr(exc, "status_code", None)
+    if status is None and getattr(exc, "response", None) is not None:
+        status = getattr(exc.response, "status_code", None)
+    try:
+        return int(status)
+    except (TypeError, ValueError):
+        return None
+
+
+def _retryable(status):
+    return status == 429 or (status is not None and 500 <= status <= 599)
+
+
+def _usage_value(usage, name):
+    if usage is None:
+        return None
+    if isinstance(usage, dict):
+        return usage.get(name)
+    return getattr(usage, name, None)
+
+
+def complete(client, model, messages, role, sleep=time.sleep):
+    """One chat call. Retry 429 and 5xx; a successful response is returned immediately."""
+    payload = wire_messages(messages)
+    delay = 2.0
     last = None
-    for attempt in range(5):
+    for attempt in range(8):
+        started = time.perf_counter()
         try:
-            response = requests.post(
-                URL, json=body, timeout=120, headers={"Authorization": f"Bearer {key}"},
+            response = client.chat.completions.create(
+                model=model,
+                messages=payload,
+                temperature=0,
+                stream=False,
+                extra_body={"enable_thinking": False},
             )
-            payload = response.json()
-            if response.status_code == 200 and payload.get("choices"):
-                usage = payload.get("usage") or {}
-                return {
-                    "raw": payload["choices"][0]["message"]["content"] or "",
-                    "prompt_tokens": usage.get("prompt_tokens"),
-                    "completion_tokens": usage.get("completion_tokens"),
-                }
-            last = f"{response.status_code}: {str(payload)[:300]}"
-            if response.status_code in (400, 401, 402, 403):
-                break
         except Exception as exc:
-            last = repr(exc)[:300]
-        time.sleep(2 ** attempt)
-    return {"raw": "", "error": last, "prompt_tokens": None, "completion_tokens": None}
-
-
-def _http(http):
-    return http or openrouter_http
-
-
-def _timed(http, messages, max_tokens):
-    started = time.perf_counter()
-    result = http(messages, max_tokens) or {}
-    tokens = {
-        "prompt": result.get("prompt_tokens"),
-        "completion": result.get("completion_tokens"),
-    }
+            if not _retryable(_status_code(exc)):
+                raise
+            last = exc
+            if attempt == 7:
+                break
+            sleep(min(delay, 60.0))
+            delay = min(delay * 2.0, 60.0)
+            continue
+        usage = getattr(response, "usage", None)
+        content = response.choices[0].message.content
+        raw = "" if content is None else content if isinstance(content, str) else str(content)
+        return {
+            "role": role,
+            "raw": raw,
+            "prompt_tokens": _usage_value(usage, "prompt_tokens"),
+            "completion_tokens": _usage_value(usage, "completion_tokens"),
+            "latency": time.perf_counter() - started,
+        }
     return {
+        "role": role,
+        "raw": "",
+        "error": repr(last)[:300] if last else None,
+        "prompt_tokens": None,
+        "completion_tokens": None,
+        "latency": 0.0,
+    }
+
+
+def _caller(http, client, model, role):
+    if http is not None:
+        return http
+
+    def call(messages, _max_tokens):
+        return complete(client or dashscope_client(), model, messages, role)
+
+    return call
+
+
+def _timed(http, messages, role):
+    started = time.perf_counter()
+    result = http(messages, None) or {}
+    prompt = result.get("prompt_tokens")
+    completion = result.get("completion_tokens")
+    latency = result.get("latency")
+    if latency is None:
+        latency = time.perf_counter() - started
+    return {
+        "role": result.get("role") or role,
         "raw": result.get("raw") or "",
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "latency": latency,
         "parsed": None,
-        "latency": time.perf_counter() - started,
-        "tokens": tokens,
+        "tokens": {"prompt": prompt, "completion": completion},
     }
 
 
@@ -155,13 +199,13 @@ def _token_total(calls):
     return total
 
 
-def verify_fixed(episode, frame, http=None):
+def verify_fixed(episode, frame, http=None, client=None, model=None):
     prompt, n_items = fixed_prompt(episode)
     messages = [{"role": "user", "content": [
         {"type": "image_path", "path": str(frame)},
         {"type": "text", "text": prompt},
     ]}]
-    call = _timed(_http(http), messages, FIXED_MAX_TOKENS)
+    call = _timed(_caller(http, client, model, "fixed"), messages, "fixed")
     accept, items, parse_fail = parse_checklist(call["raw"], n_items)
     call["parsed"] = "stop" if accept else "continue"
     call["items"] = items
@@ -173,21 +217,24 @@ def verify_fixed(episode, frame, http=None):
             "tokens": _token_total([call]),
             "latency": call["latency"],
             "raw": call["raw"],
+            "rounds": 1,
             "decision": "stop" if accept else "continue",
             "parse_fail": parse_fail,
         },
     }
 
 
-def verify_active(episode, frame, http=None):
+def verify_active(episode, frame, http=None, client=None, model=None):
     system = _prompt("active_perception_system.txt")
     query = _prompt("active_perception_query.txt")
     answerer = _prompt("gpt-vision-active_perception_system.txt")
-    caller = _http(http)
+    ask = _caller(http, client, model, "questioner")
+    answer = _caller(http, client, model, "answerer")
     observations = []
     calls = []
     accept = False
     parse_fail = False
+    rounds = 0
     for round_index in range(ACTIVE_ROUNDS):
         current = "\n".join(observations) if observations else "No observations yet."
         messages = [
@@ -197,7 +244,8 @@ def verify_active(episode, frame, http=None):
                 qa_history=current,
             )},
         ]
-        call = _timed(caller, messages, ACTIVE_MAX_TOKENS)
+        rounds += 1
+        call = _timed(ask, messages, "questioner")
         status, question = parse_status(call["raw"])
         call["parsed"] = None if status is None else str(status)
         call["parse_fail"] = status not in (0, 1, 2, 3)
@@ -212,13 +260,13 @@ def verify_active(episode, frame, http=None):
             break
         if round_index == ACTIVE_ROUNDS - 1:
             break
-        answered = _timed(caller, [
+        answered = _timed(answer, [
             {"role": "system", "content": answerer},
             {"role": "user", "content": [
                 {"type": "image_path", "path": str(frame)},
                 {"type": "text", "text": question},
             ]},
-        ], ACTIVE_MAX_TOKENS)
+        ], "answerer")
         answered["parsed"] = "answer"
         answered["parse_fail"] = False
         calls.append(answered)
@@ -230,6 +278,7 @@ def verify_active(episode, frame, http=None):
             "tokens": _token_total(calls),
             "latency": sum(call["latency"] for call in calls),
             "raw": calls[-1]["raw"] if calls else "",
+            "rounds": rounds,
             "decision": "stop" if accept else "continue",
             "parse_fail": parse_fail,
         },
