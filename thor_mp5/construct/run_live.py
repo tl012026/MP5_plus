@@ -16,6 +16,7 @@ STEP_M = 0.33        # forward step length in metres
 SCAN_DEG = 30        # rotation step for the 360 degree scan
 FOV = 60.0           # package camera; run() assigns mc.FOV
 START_M = 2.0
+TRIGGER_PX = 100     # an enabled role triggers approach when its instance mask covers this many pixels
 
 
 def horiz(a, b):
@@ -109,14 +110,21 @@ def _load_package():
     return mc
 
 
-def _visible_roles(metadata, roles, enabled):
-    by_id = {obj["objectId"]: obj for obj in metadata["objects"]}
+def _mask_pixels(mask):
+    if mask is None:
+        return 0
+    if hasattr(mask, "sum"):
+        return int(mask.sum())
+    return int(sum(mask))
+
+
+def _visible_roles(event, roles, enabled):
+    masks = getattr(event, "instance_masks", None) or {}
     found = []
     for role, oid in roles.items():
         if role not in enabled:
             continue
-        obj = by_id.get(oid)
-        if obj and obj.get("visible"):
+        if _mask_pixels(masks.get(oid)) >= TRIGGER_PX:
             found.append(role)
     return found
 
@@ -147,17 +155,36 @@ def _pick_start(sim, reachable, task, seed):
     return None
 
 
-def _verify_at_view(sim, mc, task, order, group, frame_dir, stem):
-    frame = sim.c.last_event.frame
-    paths = []
-    for index, role in enumerate(order):
-        name = f"{stem}_{index}_{role}.jpg"
-        path = frame_dir / name
-        mc.draw_box(frame, task["boxes"][role], path)
-        paths.append(f"frames/{name}")
+def _f2_question(mc, task):
+    """Same text make_questions builds for q2, including the condition list."""
+    tw = mc.words(task["type"])
+    obj, _ctx = mc.cond_phrases(task["kinds"], task["req"], task["anchor"])
+    clist = [f"it {p}" for p in obj.replace(", and ", ", ").replace(" and ", ", ").split(", ")]
+    if "lights" in task["kinds"]:
+        clist.append(f"the room lights are {task['req']['lights']}")
+    return (
+        f"Look at the {tw} in the red box. Does it satisfy ALL of these conditions: "
+        + "; ".join(clist)
+        + "? Answer with yes or no."
+    )
+
+
+def _save_frames(mc, task, order, frame, frame_dir, variant):
+    frames = {}
+    for role in order:
+        name = f"{task['id']}_{variant}_{role}.jpg"
+        mc.draw_box(frame, task["boxes"][role], frame_dir / name)
+        frames[role] = f"frames/{name}"
+    return frames
+
+
+def _gt_at_view(group, frame, task, order):
+    checked = 0
+    for role in order:
+        checked += 1
         if verify(group, frame, task, role):
-            return "stop", role, paths
-    return "no_stop", None, paths
+            return "stop", role, checked
+    return "no_stop", None, checked
 
 
 def run_episode(sim, mc, reachable, task, start, order, variant, group, frame_dir, max_steps):
@@ -173,7 +200,7 @@ def run_episode(sim, mc, reachable, task, start, order, variant, group, frame_di
     approaching = False
 
     def role_visible(event):
-        return bool(_visible_roles(event.metadata, task["roles"], enabled))
+        return bool(_visible_roles(event, task["roles"], enabled))
 
     def check(event):
         nonlocal steps, stop_reason
@@ -236,9 +263,13 @@ def run_episode(sim, mc, reachable, task, start, order, variant, group, frame_di
             if scan():
                 break
 
+    question = _f2_question(mc, task)
+    truth = {role: role == "target" for role in enabled}
     outcome = stop_reason
     stopped_role = None
-    frames = []
+    frames = {}
+    steps_to_view = None
+    n_verifications = 0
     if stop_reason == "seen":
         approaching = True
         corners = shortest_corners(c, ev, task["view"]["position"])
@@ -250,13 +281,17 @@ def run_episode(sim, mc, reachable, task, start, order, variant, group, frame_di
             ev = c.step(action="Teleport", **task["view"])
             mark_seen(seen, reach, ev)
             steps += 1
-            stem = f"{task['id']}_{variant}_{group}"
-            outcome, stopped_role, frames = _verify_at_view(sim, mc, task, enabled, group, frame_dir, stem)
+            steps_to_view = steps
+            frames = _save_frames(mc, task, enabled, ev.frame, frame_dir, variant)
+            outcome, stopped_role, n_verifications = _gt_at_view(group, ev.frame, task, enabled)
     success, false_stop = judge(variant, outcome, stopped_role)
     return {
         "id": task["id"],
         "level": task["level"],
         "kinds": task["kinds"],
+        "req": task["req"],
+        "anchor": task["anchor"],
+        "type": task["type"],
         "variant": variant,
         "group": group,
         "outcome": outcome,
@@ -264,8 +299,12 @@ def run_episode(sim, mc, reachable, task, start, order, variant, group, frame_di
         "success": success,
         "false_stop": false_stop,
         "steps": steps,
-        "n_verifications": len(frames),
+        "steps_to_view": steps_to_view,
+        "order": list(enabled),
+        "n_verifications": n_verifications,
         "frames": frames,
+        "question": question,
+        "truth": truth,
         "start_pose": start,
     }
 
