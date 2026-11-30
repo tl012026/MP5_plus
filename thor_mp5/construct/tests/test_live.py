@@ -14,11 +14,23 @@ def _point(degrees, distance=1.0):
     return {"x": math.sin(radians) * distance, "y": 0.0, "z": math.cos(radians) * distance}
 
 
+def _event(yaw):
+    class Event:
+        metadata = {
+            "agent": {
+                "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+                "rotation": {"y": yaw},
+            }
+        }
+    return Event()
+
+
 def test_mark_seen_fov_60():
-    origin = {"x": 0.0, "y": 0.0, "z": 0.0}
-    points = [_point(25), _point(35)]
-    seen = mark_seen(origin, 0.0, points, [False, False], 60)
-    assert seen == [True, False]
+    reach = [_point(25), _point(35)]
+    seen = set()
+    mark_seen(seen, reach, _event(0.0))
+    assert 0 in seen
+    assert 1 not in seen
 
 
 def test_judge_matrix():

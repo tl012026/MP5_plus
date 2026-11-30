@@ -11,39 +11,56 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-TURN_DEG = 30
-MOVE_M = 0.33
+SEE_RANGE = 3.0      # a reachable point counts as "seen" when inside the FOV and within this range
+STEP_M = 0.33        # forward step length in metres
+SCAN_DEG = 30        # rotation step for the 360 degree scan
+FOV = 60.0           # package camera; run() assigns mc.FOV
 START_M = 2.0
-FACE_DEG = 15.0
-
-
-def angle_delta(target, current):
-    return (float(target) - float(current) + 180.0) % 360.0 - 180.0
-
-
-def bearing_deg(origin, point):
-    return math.degrees(math.atan2(float(point["x"]) - float(origin["x"]), float(point["z"]) - float(origin["z"])))
 
 
 def horiz(a, b):
     return math.hypot(float(a["x"]) - float(b["x"]), float(a["z"]) - float(b["z"]))
 
 
-def mark_seen(origin, yaw, points, seen, fov):
-    """Mark reachable points that fall inside a horizontal wedge of `fov` degrees."""
-    half = float(fov) / 2.0
-    updated = list(seen)
-    for index, point in enumerate(points):
-        if updated[index]:
+def agent_pose(ev):
+    a = ev.metadata["agent"]
+    return a["position"]["x"], a["position"]["z"], a["rotation"]["y"]
+
+
+def mark_seen(seen: set, reach, ev):
+    x, z, yaw = agent_pose(ev)
+    for i, p in enumerate(reach):
+        dx, dz = p["x"] - x, p["z"] - z
+        d = math.hypot(dx, dz)
+        if d < 0.3:
+            seen.add(i)
             continue
-        dx = float(point["x"]) - float(origin["x"])
-        dz = float(point["z"]) - float(origin["z"])
-        if dx * dx + dz * dz <= 1e-8:
-            updated[index] = True
+        if d > SEE_RANGE:
             continue
-        if abs(angle_delta(bearing_deg(origin, point), yaw)) <= half:
-            updated[index] = True
-    return updated
+        ang = math.degrees(math.atan2(dx, dz))
+        diff = (ang - yaw + 540) % 360 - 180
+        if abs(diff) <= FOV / 2:
+            seen.add(i)
+
+
+def turn_to(c, ev, tx, tz):
+    x, z, yaw = agent_pose(ev)
+    want = math.degrees(math.atan2(tx - x, tz - z))
+    delta = (want - yaw + 540) % 360 - 180
+    if abs(delta) < 1:
+        return ev
+    return c.step(action="RotateRight" if delta > 0 else "RotateLeft", degrees=abs(delta))
+
+
+def shortest_corners(c, ev, target):
+    a = ev.metadata["agent"]["position"]
+    try:
+        from ai2thor.util.metrics import get_shortest_path_to_point
+        return get_shortest_path_to_point(c, a, target)
+    except Exception:
+        e = c.step(action="GetShortestPathToPoint", position=a, target=target)
+        ret = e.metadata.get("actionReturn") or {}
+        return ret.get("corners") or []
 
 
 def verification_order(roles, seed):
@@ -110,7 +127,7 @@ def _pick_start(sim, reachable, task, seed):
     random.Random(int(seed)).shuffle(candidates)
     role_ids = set(task["roles"].values())
     for point in candidates:
-        for yaw in range(0, 360, TURN_DEG):
+        for yaw in range(0, 360, SCAN_DEG):
             event = sim.step(
                 "Teleport",
                 position=point,
@@ -130,135 +147,6 @@ def _pick_start(sim, reachable, task, seed):
     return None
 
 
-def _corners(sim, position):
-    event = sim.step("GetShortestPathToPoint", position=position)
-    payload = event.metadata.get("actionReturn")
-    if isinstance(payload, dict):
-        return list(payload.get("corners") or [])
-    if isinstance(payload, list):
-        return payload
-    return []
-
-
-class _Walker:
-    def __init__(self, sim, reachable, task, enabled, fov, max_steps):
-        self.sim = sim
-        self.reachable = list(reachable)
-        self.task = task
-        self.enabled = set(enabled)
-        self.fov = fov
-        self.max_steps = int(max_steps)
-        self.steps = 0
-        self.seen = [False] * len(self.reachable)
-        self.approaching = False
-
-    def _agent(self):
-        agent = self.sim.c.last_event.metadata["agent"]
-        return agent["position"], float(agent["rotation"]["y"])
-
-    def _look(self):
-        position, yaw = self._agent()
-        self.seen = mark_seen(position, yaw, self.reachable, self.seen, self.fov)
-        return _visible_roles(self.sim.c.last_event.metadata, self.task["roles"], self.enabled)
-
-    def act(self, action, **kwargs):
-        if self.steps >= self.max_steps:
-            return "timeout"
-        self.sim.step(action, **kwargs)
-        self.steps += 1
-        visible = self._look()
-        if not self.approaching and visible:
-            return "seen"
-        if self.steps >= self.max_steps:
-            return "timeout"
-        return "ok"
-
-    def _nearest_unseen(self, origin):
-        best = None
-        best_d = None
-        for point, flag in zip(self.reachable, self.seen):
-            if flag:
-                continue
-            dist = horiz(origin, point)
-            if dist < 0.15:
-                continue
-            if best_d is None or dist < best_d:
-                best, best_d = point, dist
-        return best
-
-    def _face_and_walk(self, corner):
-        for _ in range(12):
-            position, yaw = self._agent()
-            delta = angle_delta(bearing_deg(position, corner), yaw)
-            if abs(delta) <= FACE_DEG:
-                break
-            status = self.act("RotateRight" if delta > 0 else "RotateLeft", degrees=TURN_DEG)
-            if status != "ok":
-                return status
-        for _ in range(40):
-            position, _yaw = self._agent()
-            dist = horiz(position, corner)
-            if dist <= 0.12:
-                return "ok"
-            before = (float(position["x"]), float(position["z"]))
-            status = self.act("MoveAhead", moveMagnitude=min(MOVE_M, dist))
-            if status != "ok":
-                return status
-            position, _yaw = self._agent()
-            if math.hypot(float(position["x"]) - before[0], float(position["z"]) - before[1]) < 0.02:
-                return "ok"
-        return "ok"
-
-    def _follow(self, goal):
-        corners = _corners(self.sim, goal)
-        for corner in corners[1:]:
-            status = self._face_and_walk(corner)
-            if status != "ok":
-                return status
-        return "ok"
-
-    def _consume(self, goal):
-        if not self.reachable:
-            return
-        index = min(range(len(self.reachable)), key=lambda i: horiz(self.reachable[i], goal))
-        self.seen[index] = True
-
-    def search(self):
-        self._look()
-        if self._visible_now():
-            return "seen"
-        for _ in range(12):
-            status = self.act("RotateRight", degrees=TURN_DEG)
-            if status != "ok":
-                return status
-        while self.steps < self.max_steps:
-            position, _yaw = self._agent()
-            goal = self._nearest_unseen(position)
-            if goal is None:
-                return "never_seen"
-            status = self._follow(goal)
-            if status != "ok":
-                return status
-            self._consume(goal)
-        return "timeout"
-
-    def _visible_now(self):
-        return bool(_visible_roles(self.sim.c.last_event.metadata, self.task["roles"], self.enabled))
-
-    def approach(self):
-        self.approaching = True
-        view = self.task["view"]
-        status = self._follow(view["position"])
-        if status == "timeout":
-            return "timeout"
-        if self.steps >= self.max_steps:
-            return "timeout"
-        self.sim.step("Teleport", **view)
-        self.steps += 1
-        self._look()
-        return "view"
-
-
 def _verify_at_view(sim, mc, task, order, group, frame_dir, stem):
     frame = sim.c.last_event.frame
     paths = []
@@ -273,20 +161,97 @@ def _verify_at_view(sim, mc, task, order, group, frame_dir, stem):
 
 
 def run_episode(sim, mc, reachable, task, start, order, variant, group, frame_dir, max_steps):
+    global FOV
+    FOV = mc.FOV
+    c = sim.c
+    reach = reachable
     enabled = [role for role in order if not (variant == "neg" and role == "target")]
-    sim.step("Teleport", **start)
-    walker = _Walker(sim, reachable, task, enabled, mc.FOV, max_steps)
-    status = walker.search()
-    outcome = status
+    ev = c.step(action="Teleport", **start)
+    seen: set = set()
+    steps = 0
+    stop_reason = None
+    approaching = False
+
+    def role_visible(event):
+        return bool(_visible_roles(event.metadata, task["roles"], enabled))
+
+    def check(event):
+        nonlocal steps, stop_reason
+        steps += 1
+        if not approaching and role_visible(event):
+            stop_reason = "seen"
+            return True
+        if steps >= max_steps:
+            stop_reason = "timeout"
+            return True
+        return False
+
+    def step(action, **kw):
+        nonlocal ev
+        ev = c.step(action=action, **kw)
+        mark_seen(seen, reach, ev)
+        return check(ev)
+
+    def scan():
+        for _ in range(360 // SCAN_DEG):
+            if step("RotateRight", degrees=SCAN_DEG):
+                return True
+        return False
+
+    def walk_corners(corners):
+        nonlocal ev
+        for cp in corners[1:]:
+            ev = turn_to(c, ev, cp["x"], cp["z"])
+            mark_seen(seen, reach, ev)
+            if check(ev):
+                return True
+            x, z, _ = agent_pose(ev)
+            d = math.hypot(cp["x"] - x, cp["z"] - z)
+            while d > 0.05:
+                if step("MoveAhead", moveMagnitude=min(STEP_M, d)):
+                    return True
+                if not ev.metadata["lastActionSuccess"]:
+                    break
+                x, z, _ = agent_pose(ev)
+                d = math.hypot(cp["x"] - x, cp["z"] - z)
+        return False
+
+    mark_seen(seen, reach, ev)
+    done = check(ev) or scan()
+    if not done:
+        while True:
+            frontier = [i for i in range(len(reach)) if i not in seen]
+            if not frontier:
+                stop_reason = "never_seen"
+                break
+            x, z, _ = agent_pose(ev)
+            goal = min(frontier, key=lambda i: math.hypot(reach[i]["x"] - x, reach[i]["z"] - z))
+            corners = shortest_corners(c, ev, reach[goal])
+            if not corners:
+                seen.add(goal)
+                continue
+            if walk_corners(corners):
+                break
+            seen.add(goal)
+            if scan():
+                break
+
+    outcome = stop_reason
     stopped_role = None
     frames = []
-    if status == "seen":
-        arrived = walker.approach()
-        if arrived == "view":
+    if stop_reason == "seen":
+        approaching = True
+        corners = shortest_corners(c, ev, task["view"]["position"])
+        if corners:
+            walk_corners(corners)
+        if stop_reason == "timeout" or steps >= max_steps:
+            outcome = "timeout"
+        else:
+            ev = c.step(action="Teleport", **task["view"])
+            mark_seen(seen, reach, ev)
+            steps += 1
             stem = f"{task['id']}_{variant}_{group}"
             outcome, stopped_role, frames = _verify_at_view(sim, mc, task, enabled, group, frame_dir, stem)
-        else:
-            outcome = arrived
     success, false_stop = judge(variant, outcome, stopped_role)
     return {
         "id": task["id"],
@@ -298,7 +263,7 @@ def run_episode(sim, mc, reachable, task, start, order, variant, group, frame_di
         "stopped_role": stopped_role,
         "success": success,
         "false_stop": false_stop,
-        "steps": walker.steps,
+        "steps": steps,
         "n_verifications": len(frames),
         "frames": frames,
         "start_pose": start,
@@ -332,7 +297,9 @@ def _print_summary(records, levels, groups, fails):
 
 
 def run(args):
+    global FOV
     mc = _load_package()
+    FOV = mc.FOV
     mc.PER_LEVEL = int(args.per_level)
     mc.OUT = Path(args.out)
     mc.rng = random.Random(int(args.seed))
