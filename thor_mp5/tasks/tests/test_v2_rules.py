@@ -7,8 +7,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+import copy
+
+import pytest
+
 from generate_tasks import (  # noqa: E402
     ROOM_ORDER,
+    assign_level_quotas,
     load_feasibility,
     load_named_vocab,
     phrase,
@@ -139,6 +144,26 @@ def test_same_seed_is_deterministic():
     assert draw(0) == draw(0)
     assert draw(1) == draw(1)
     assert draw(0) != draw(1)
+
+
+def test_infeasible_bathroom_l4_quota_moves_round_robin():
+    feas = copy.deepcopy(FEAS)
+    feas["attribute"]["FloorPlan401"] = {}
+    plan = assign_level_quotas(20, VOCAB, feas)
+    assert plan["gifts"][4]["bathroom"] == ["kitchen", "living", "bedroom", "kitchen"]
+    assert sum(plan["quotas"][4].values()) == 20
+    assert plan["quotas"][4]["bathroom"] == 0
+    assert plan["quotas"][4]["kitchen"] == 8
+    assert plan["quotas"][4]["living"] == 5
+    assert plan["quotas"][4]["bedroom"] == 7
+    assert "QUOTA level=4 from=bathroom moved=4 to=kitchen:2,living:1,bedroom:1" in plan["lines"]
+
+
+def test_no_feasible_room_for_l4_raises():
+    feas = copy.deepcopy(FEAS)
+    feas["spatial"] = {}
+    with pytest.raises(SystemExit, match="level 4"):
+        assign_level_quotas(20, VOCAB, feas)
 
 
 def test_v1_record_is_rejected():

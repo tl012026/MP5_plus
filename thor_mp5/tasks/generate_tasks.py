@@ -49,6 +49,7 @@ from load_task import (  # noqa: E402
 )
 
 ROOM_ORDER = ("kitchen", "bedroom", "living", "bathroom")
+REDISTRIBUTE_ORDER = ("kitchen", "living", "bedroom", "bathroom")
 OBJECT_DIMS = ("state", "support", "attribute", "spatial")
 STATE_WORD = {
     "isOpen": "open",
@@ -74,6 +75,68 @@ def load_feasibility(path):
 
 def default_fixture():
     return Path(__file__).resolve().parent / "tests" / "fixtures" / "feasibility_fixture.json"
+
+
+def level_can_fill(level, available):
+    """True when some dim set for this scene and type can satisfy the level row."""
+    level = int(level)
+    if level == 1:
+        return "state" in available or "support" in available
+    pool = [dim for dim in OBJECT_DIMS if dim in available]
+    if level == 2:
+        return len(pool) >= 2
+    if level == 3:
+        return len(pool) >= 3 and ("attribute" in pool or "spatial" in pool)
+    if level == 4:
+        extras = [dim for dim in ("state", "support", "attribute") if dim in available]
+        return "spatial" in available and len(extras) >= 2
+    raise RuntimeError(f"unknown level {level}")
+
+
+def room_can_fill(level, room, vocab, feas):
+    info = vocab["rooms"][room]
+    for scene in info["scene_ids"]:
+        for target_type in info["targets"]:
+            if level_can_fill(level, feasible_dims(scene, target_type, room, vocab, feas)):
+                return True
+    return False
+
+
+def assign_level_quotas(per_level, vocab, feas):
+    """Move an infeasible room's whole quota round-robin onto the feasible rooms.
+
+    Recipient order is kitchen, living, bedroom, bathroom, skipping infeasible rooms.
+    The level total stays ``per_level``. No feasible room raises SystemExit.
+    """
+    base = room_quotas(per_level, vocab)
+    quotas = {}
+    lines = []
+    gifts = {}
+    for level in (1, 2, 3, 4):
+        feasible = [room for room in REDISTRIBUTE_ORDER if room_can_fill(level, room, vocab, feas)]
+        if not feasible:
+            raise SystemExit(f"no feasible room for level {level}")
+        counts = {room: (base[room] if room in feasible else 0) for room in ROOM_ORDER}
+        gifts[level] = {}
+        for room in REDISTRIBUTE_ORDER:
+            if room in feasible or base[room] == 0:
+                continue
+            given = {dest: 0 for dest in feasible}
+            sequence = []
+            for index in range(base[room]):
+                dest = feasible[index % len(feasible)]
+                given[dest] += 1
+                counts[dest] += 1
+                sequence.append(dest)
+            gifts[level][room] = sequence
+            parts = [f"{dest}:{given[dest]}" for dest in REDISTRIBUTE_ORDER if given.get(dest)]
+            lines.append(
+                f"QUOTA level={level} from={room} moved={base[room]} to={','.join(parts)}"
+            )
+        if sum(counts.values()) != per_level:
+            raise SystemExit(f"level {level} quota sum {sum(counts.values())} != {per_level}")
+        quotas[level] = counts
+    return {"quotas": quotas, "lines": lines, "gifts": gifts}
 
 
 def room_quotas(per_level, vocab):
@@ -750,8 +813,21 @@ def realize(controller, spec, rng, max_retries, vocab, feas):
     return None, retries, last
 
 
+def write_summary(path, per_level, lines):
+    body = ["# Task generation summary", "", f"Requested {per_level} tasks per level.", ""]
+    if lines:
+        body.extend(lines)
+    else:
+        body.append("No quota moves.")
+    body.append("")
+    path.write_text("\n".join(body) + "\n")
+
+
 def generate(args, vocab, feas):
-    quotas = room_quotas(args.per_level, vocab)
+    plan = assign_level_quotas(args.per_level, vocab, feas)
+    for line in plan["lines"]:
+        print(line, flush=True)
+    quotas = plan["quotas"]
     rng = random.Random(args.seed)
     controller = make_controller(platform=args.platform, width=args.width, height=args.height)
     tasks = []
@@ -763,7 +839,7 @@ def generate(args, vocab, feas):
         for level in (1, 2, 3, 4):
             counts = {room: 0 for room in ROOM_ORDER}
             for room in ROOM_ORDER:
-                while counts[room] < quotas[room]:
+                while counts[room] < quotas[level][room]:
                     spec = sample_spec(rng, level, room, vocab, feas)
                     spec["task_id"] = f"L{level}-{room}-{counts[room]:02d}"
                     task, used, last = realize(controller, spec, rng, args.max_retries, vocab, feas)
@@ -782,6 +858,8 @@ def generate(args, vocab, feas):
     with out.open("w") as handle:
         for task in tasks:
             handle.write(json.dumps(task) + "\n")
+    summary = out.with_name(out.stem + "_summary.md")
+    write_summary(summary, args.per_level, plan["lines"])
     print(f"wrote {out} ({len(tasks)} tasks)", flush=True)
     if len(tasks) != args.per_level * 4:
         raise SystemExit(f"incomplete: {len(tasks)} tasks, wanted {args.per_level * 4}")
