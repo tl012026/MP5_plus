@@ -33,7 +33,6 @@ from load_task import (  # noqa: E402
     horizontal_distance,
     instances_of,
     make_controller,
-    material_key,
     metadata_visible,
     object_conditions,
     object_poses,
@@ -171,8 +170,55 @@ def article(text):
     return "an" if str(text)[:1].lower() in "aeiou" else "a"
 
 
-def material_words(values):
-    return " and ".join(str(value).lower() for value in values)
+def material_rows(vocab):
+    return list(vocab.get("materials") or [])
+
+
+def material_names(vocab):
+    return [row["name"] for row in material_rows(vocab)]
+
+
+def material_adjective(vocab, name):
+    if vocab is None:
+        vocab = load_named_vocab(Path(__file__).with_name("vocab.yaml"))
+    for row in material_rows(vocab):
+        if row["name"] == name:
+            return row["adjective"]
+    raise RuntimeError(f"no adjective for {name}")
+
+
+def excluded_ref_types(vocab, target_type):
+    """Spatial references are never the target, a support surface, or a container."""
+    banned = {target_type}
+    banned.update(vocab.get("containers") or [])
+    for room in vocab["rooms"].values():
+        banned.update(room.get("open_surfaces") or [])
+    return banned
+
+
+def spatial_ref_types(scene, target_type, vocab, feas):
+    banned = excluded_ref_types(vocab, target_type)
+    refs = []
+    for ref in _entry(feas, "spatial", scene, target_type) or []:
+        if ref in banned or ref in refs:
+            continue
+        refs.append(ref)
+    return refs
+
+
+def attribute_values(entry, vocab):
+    """Allowed materials that some recorded instances have and others lack."""
+    instances = [list(item) for item in (entry or {}).get("instances") or []]
+    usable = []
+    for name in material_names(vocab):
+        present = [name in mats for mats in instances]
+        if present and any(present) and not all(present):
+            usable.append(name)
+    return usable
+
+
+def _has_material(obj, material):
+    return material in (obj.get("salientMaterials") or [])
 
 
 def condition_phrase(cond):
@@ -182,8 +228,6 @@ def condition_phrase(cond):
     if dim == "support":
         where = "on" if cond["rel"] == "on" else "in"
         return f"{where} the {phrase(cond['receptacle'])}"
-    if dim == "attribute":
-        return f"made of {material_words(cond['value'])}"
     if dim == "spatial":
         return f"next to the {phrase(cond['ref_type'])}"
     if dim == "context":
@@ -201,7 +245,7 @@ def fixed_question(target_type, cond):
         surface = phrase(cond["receptacle"])
         return f"Is the {name} {rel} {article(surface)} {surface}?"
     if dim == "attribute":
-        return f"Is the {name} made of {material_words(cond['value'])}?"
+        return f"Is the {name} made of {str(cond['value']).lower()}?"
     if dim == "spatial":
         ref = phrase(cond["ref_type"])
         return f"Is the {name} next to {article(ref)} {ref}?"
@@ -210,14 +254,17 @@ def fixed_question(target_type, cond):
     raise RuntimeError(f"unknown dim {dim}")
 
 
-def render_instruction(target_type, conditions):
-    ordered = sorted(conditions, key=lambda cond: DIM_ORDER.index(cond["dim"]))
-    sentence = f"Find the {phrase(target_type)}"
-    for cond in ordered:
-        if cond["dim"] == "context":
-            sentence += ", with the lights off"
-        else:
-            sentence += " " + condition_phrase(cond)
+def render_instruction(target_type, conditions, vocab=None):
+    by_dim = {cond["dim"]: cond for cond in conditions}
+    noun = phrase(target_type)
+    if "attribute" in by_dim:
+        noun = material_adjective(vocab, by_dim["attribute"]["value"]) + " " + noun
+    sentence = f"Find the {noun}"
+    for dim in ("state", "support", "spatial"):
+        if dim in by_dim:
+            sentence += " " + condition_phrase(by_dim[dim])
+    if "context" in by_dim:
+        sentence += ", with the lights off"
     return sentence + "."
 
 
@@ -228,15 +275,6 @@ def render_questions(target_type, conditions):
 
 def _entry(feas, section, scene, type_name):
     return ((feas.get(section) or {}).get(scene) or {}).get(type_name)
-
-
-def material_sets(entry):
-    found = []
-    for mats in (entry or {}).get("instances") or []:
-        key = tuple(sorted(mats))
-        if key not in found:
-            found.append(key)
-    return found
 
 
 def feasible_dims(scene, target_type, room, vocab, feas):
@@ -250,10 +288,9 @@ def feasible_dims(scene, target_type, room, vocab, feas):
     ]
     if len(surfaces) >= 2 or containers:
         dims.add("support")
-    if len(material_sets(_entry(feas, "attribute", scene, target_type))) >= 2:
+    if attribute_values(_entry(feas, "attribute", scene, target_type), vocab):
         dims.add("attribute")
-    refs = [ref for ref in (_entry(feas, "spatial", scene, target_type) or []) if ref != target_type]
-    if refs:
+    if spatial_ref_types(scene, target_type, vocab, feas):
         dims.add("spatial")
     return dims
 
@@ -325,13 +362,16 @@ def fill_conditions(rng, dims, scene, target_type, room, vocab, feas):
         rel, options = rng.choice(choices)
         conditions.append({"dim": "support", "rel": rel, "receptacle": rng.choice(list(options))})
     if "attribute" in chosen:
-        sets = material_sets(_entry(feas, "attribute", scene, target_type))
-        if len(sets) < 2:
+        choices = attribute_values(_entry(feas, "attribute", scene, target_type), vocab)
+        if not choices:
             return None
-        picked = list(rng.choice(sets))
-        conditions.append({"dim": "attribute", "field": "salientMaterials", "value": picked})
+        conditions.append({
+            "dim": "attribute",
+            "field": "salientMaterials",
+            "value": rng.choice(choices),
+        })
     if "spatial" in chosen:
-        refs = [ref for ref in (_entry(feas, "spatial", scene, target_type) or []) if ref != target_type]
+        refs = spatial_ref_types(scene, target_type, vocab, feas)
         if not refs:
             return None
         conditions.append({
@@ -368,7 +408,7 @@ def sample_spec(rng, level, room, vocab, feas):
                 "scene": scene,
                 "target_type": target_type,
                 "conditions": conditions,
-                "instruction": render_instruction(target_type, conditions),
+                "instruction": render_instruction(target_type, conditions, vocab),
                 "fixed_questions": render_questions(target_type, conditions),
                 "open_surfaces": on_surfaces_for(room, vocab),
                 "closed_containers": list(vocab["closed_containers"]),
@@ -477,9 +517,9 @@ def plan_state_actions(assigned, state_cond, state_index, vocab):
 def _attribute_pools(usable, attribute_cond, need_satisfying):
     if not attribute_cond:
         return usable, []
-    target_key = tuple(sorted(attribute_cond["value"]))
-    same = [obj for obj in usable if material_key(obj) == target_key]
-    other = [obj for obj in usable if material_key(obj) != target_key]
+    material = attribute_cond["value"]
+    same = [obj for obj in usable if _has_material(obj, material)]
+    other = [obj for obj in usable if not _has_material(obj, material)]
     if len(same) < need_satisfying or not other:
         return None
     return same, other
@@ -498,9 +538,9 @@ def _assign(usable, conditions, block_other_ids=None):
     if attribute is not None and blocked:
         usable_for_other = [obj for obj in usable if obj.get("objectId") not in blocked]
         # Satisfying copies may still be spawned; only the contrasting material must be native.
-        same_key = tuple(sorted(attribute["value"]))
-        same = [obj for obj in usable if material_key(obj) == same_key]
-        other = [obj for obj in usable_for_other if material_key(obj) != same_key]
+        material = attribute["value"]
+        same = [obj for obj in usable if _has_material(obj, material)]
+        other = [obj for obj in usable_for_other if not _has_material(obj, material)]
         if len(same) < len(wanted) or not other:
             return None
     else:

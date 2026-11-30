@@ -25,9 +25,11 @@ from generate_tasks import (  # noqa: E402
 from load_task import (  # noqa: E402
     RoleError,
     check_roles,
+    condition_holds,
     spatial_ambiguous,
     spatial_distractor_ok,
     spatial_target_ok,
+    violation_ok,
 )
 
 VOCAB = load_named_vocab(ROOT / "vocab.yaml")
@@ -105,21 +107,55 @@ def test_templates():
     conditions = [
         {"dim": "state", "type": "Laptop", "field": "isOpen", "value": True},
         {"dim": "support", "rel": "on", "receptacle": "Desk"},
+        {"dim": "attribute", "field": "salientMaterials", "value": "Metal"},
         {"dim": "spatial", "rel": "next_to", "ref_type": "DeskLamp", "max_dist": 0.6},
         {"dim": "context", "field": "lights", "value": "off"},
     ]
-    assert render_instruction("Laptop", conditions) == (
-        "Find the laptop that is open on the desk next to the desk lamp, with the lights off."
+    assert render_instruction("Laptop", conditions, VOCAB) == (
+        "Find the metal laptop that is open on the desk next to the desk lamp, with the lights off."
     )
     assert render_questions("Laptop", conditions) == [
         "Is the laptop open?",
         "Is the laptop on a desk?",
+        "Is the laptop made of metal?",
         "Is the laptop next to a desk lamp?",
         "Are the lights in the room off?",
     ]
     assert phrase("CellPhone") == "cell phone"
     phone = [{"dim": "state", "type": "CellPhone", "field": "isToggled", "value": True}]
     assert render_questions("CellPhone", phone) == ["Is the cell phone turned on?"]
+
+
+def test_spatial_refs_are_not_receptacles_and_attributes_stay_allowed():
+    banned = set(VOCAB["containers"])
+    for room in VOCAB["rooms"].values():
+        banned.update(room["open_surfaces"])
+    allowed = [row["name"] for row in VOCAB["materials"]]
+    for seed in range(1000):
+        spec = sample_spec(random.Random(seed), (seed % 4) + 1, ROOM_ORDER[seed % 4], VOCAB, FEAS)
+        support = next((cond["receptacle"] for cond in spec["conditions"] if cond["dim"] == "support"), None)
+        for cond in spec["conditions"]:
+            if cond["dim"] == "spatial":
+                ref = cond["ref_type"]
+                assert ref != spec["target_type"]
+                assert ref not in banned
+                assert ref != support
+                present = ((FEAS.get("spatial") or {}).get(spec["scene"]) or {}).get(spec["target_type"]) or []
+                assert ref in present
+            if cond["dim"] == "attribute":
+                assert cond["value"] in allowed
+                assert isinstance(cond["value"], str)
+
+
+def test_attribute_membership():
+    cond = {"dim": "attribute", "field": "salientMaterials", "value": "Metal"}
+    target = {"salientMaterials": ["Metal", "Plastic"]}
+    plain = {"salientMaterials": ["Plastic"]}
+    both = {"salientMaterials": ["Metal", "Glass"]}
+    assert condition_holds(target, [], cond)
+    assert violation_ok(plain, [], cond, [])
+    assert not violation_ok(both, [], cond, [])
+    assert condition_holds(both, [], cond)
 
 
 def test_same_seed_is_deterministic():

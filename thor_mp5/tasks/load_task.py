@@ -172,7 +172,7 @@ def condition_holds(obj, objects, cond):
     if dim == "support":
         return _support_holds(obj, objects, cond)
     if dim == "attribute":
-        return material_key(obj) == tuple(sorted(cond.get("value") or []))
+        return cond["value"] in (obj.get("salientMaterials") or [])
     if dim == "spatial":
         dist = nearest_ref_distance(obj, objects, cond["ref_type"])
         return spatial_target_ok(dist, cond.get("max_dist", NEAR_M))
@@ -187,7 +187,7 @@ def violation_ok(obj, objects, cond, on_surfaces, far=FAR_M):
     if dim == "support":
         return _support_violation_ok(obj, objects, cond, on_surfaces)
     if dim == "attribute":
-        return material_key(obj) != tuple(sorted(cond.get("value") or []))
+        return cond["value"] not in (obj.get("salientMaterials") or [])
     if dim == "spatial":
         dists = ref_distances(obj, objects, cond["ref_type"])
         return bool(dists) and all(spatial_distractor_ok(dist, far) for dist in dists)

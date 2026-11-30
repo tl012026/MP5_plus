@@ -11,6 +11,20 @@ start_distance_m: 2.0
 max_steps: 250
 render_size: 512
 containers: [Bowl, Pot, SinkBasin]
+
+# Attribute values the generator may use, in sampling order.
+# Any other salientMaterials string is ignored.
+materials:
+  - {name: Metal, adjective: metal}
+  - {name: Wood, adjective: wooden}
+  - {name: Plastic, adjective: plastic}
+  - {name: Glass, adjective: glass}
+  - {name: Ceramic, adjective: ceramic}
+  - {name: Stone, adjective: stone}
+  - {name: Fabric, adjective: fabric}
+  - {name: Rubber, adjective: rubber}
+  - {name: Paper, adjective: paper}
+  - {name: Leather, adjective: leather}
 closed_containers: [Fridge, Cabinet, Drawer, Microwave, Box, Safe]
 
 # Tasks per room inside one level. These four numbers sum to 20.
