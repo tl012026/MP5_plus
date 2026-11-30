@@ -16,13 +16,27 @@ from build_general import (
     support_kind_available,
     task_text_for,
 )
-from run_live import FOV, SEE_RANGE, dropped_record, judge, mark_seen
+from run_live import FOV, SEE_RANGE, attempt_cap, dropped_record, judge, mark_seen, parse_args
 
 
 def _obj(name, **flags):
     row = {"objectType": name, "objectId": name + "|1", "pickupable": False}
     row.update(flags)
     return row
+
+
+def test_attempt_cap_is_the_product():
+    args = parse_args([
+        "--rooms", "living", "--levels", "3", "--per-room-level", "2",
+        "--attempt-mult", "75", "--seed", "1", "--out", "out",
+    ])
+    assert attempt_cap(args.per_room_level, args.attempt_mult) == 2 * 75
+    default = parse_args([
+        "--rooms", "living", "--levels", "3", "--per-room-level", "3",
+        "--seed", "1", "--out", "out",
+    ])
+    assert default.attempt_mult == 15
+    assert attempt_cap(default.per_room_level, default.attempt_mult) == 3 * 15
 
 
 def test_scene_ranges():

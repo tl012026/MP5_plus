@@ -337,7 +337,7 @@ def run(args):
                 stops = []
                 drop_notes = []
                 fails = Counter()
-                cap = int(args.per_room_level) * 15
+                cap = attempt_cap(args.per_room_level, args.attempt_mult)
                 while made < int(args.per_room_level) and attempts < cap:
                     attempts += 1
                     scene = rng.choice(bg.SCENES[room])
@@ -408,11 +408,16 @@ def run(args):
         sim.c.stop()
 
 
+def attempt_cap(per_room_level, attempt_mult):
+    return int(per_room_level) * int(attempt_mult)
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Record exploration episodes for constructed tasks.")
     parser.add_argument("--rooms", nargs="+", required=True)
     parser.add_argument("--levels", type=int, nargs="+", required=True)
     parser.add_argument("--per-room-level", type=int, required=True)
+    parser.add_argument("--attempt-mult", type=int, default=15)
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--max-steps", type=int, default=1500)
