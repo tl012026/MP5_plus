@@ -6,7 +6,8 @@
 
 The first and third commands start AI2-THOR. --dry-run does not.
 InitialRandomSpawn's count is the number of extra copies on top of objects already in the scene.
-Objects beyond the target and its distractors are removed with RemoveFromScene.
+Same-type instances beyond the target and its distractors stay in the scene.
+Each one must violate at least one object-level condition.
 """
 
 import argparse
@@ -25,7 +26,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from load_task import (  # noqa: E402
     ACTION_PHYSICS,
     ACTION_PLACE,
-    ACTION_REMOVE,
     DIM_ORDER,
     RoleError,
     check_roles,
@@ -198,8 +198,11 @@ def excluded_ref_types(vocab, target_type):
 
 def spatial_ref_types(scene, target_type, vocab, feas):
     banned = excluded_ref_types(vocab, target_type)
+    raw = _entry(feas, "spatial", scene, target_type)
+    if not isinstance(raw, list):
+        return []
     refs = []
-    for ref in _entry(feas, "spatial", scene, target_type) or []:
+    for ref in raw:
         if ref in banned or ref in refs:
             continue
         refs.append(ref)
@@ -284,7 +287,7 @@ def feasible_dims(scene, target_type, room, vocab, feas):
     surfaces = on_surfaces_for(room, vocab)
     containers = [
         name for name in vocab.get("containers") or ()
-        if (_entry(feas, "containment", scene, target_type) or {}).get(name)
+        if (_entry(feas, "containment", scene, target_type) or {}).get(name) is True
     ]
     if len(surfaces) >= 2 or containers:
         dims.add("support")
@@ -337,7 +340,7 @@ def _support_choices(scene, target_type, room, vocab, feas):
         choices.append(("on", surfaces))
     containers = [
         name for name in vocab.get("containers") or ()
-        if (_entry(feas, "containment", scene, target_type) or {}).get(name)
+        if (_entry(feas, "containment", scene, target_type) or {}).get(name) is True
     ]
     if containers:
         choices.append(("in", containers))
@@ -575,19 +578,6 @@ def _step_ok(event, what):
     return event
 
 
-def _remove_extras(controller, keep_ids):
-    removed = []
-    for obj in list(controller.last_event.metadata["objects"]):
-        if obj.get("objectId") in keep_ids:
-            continue
-        if not same_type(obj, controller._mp5_target_type):
-            continue
-        event = controller.step(action=ACTION_REMOVE, objectId=obj["objectId"])
-        _step_ok(event, ACTION_REMOVE)
-        removed.append(obj["objectId"])
-    return removed
-
-
 def _receptacle(objects, type_name, skip_ids):
     for obj in objects:
         if obj.get("objectType") == type_name and obj.get("objectId") not in skip_ids:
@@ -716,8 +706,6 @@ def try_once(controller, spec, seed, rng, vocab, feas):
     assigned = _assign(usable, spec["conditions"], block_other)
     if assigned is None:
         raise RoleError("instances cannot fill the target and distractors")
-    keep = {obj["objectId"] for _, obj in assigned}
-    removed = _remove_extras(controller, keep)
     objects = controller.last_event.metadata["objects"]
     fresh = []
     for index, obj in assigned:
@@ -777,10 +765,10 @@ def try_once(controller, spec, seed, rng, vocab, feas):
         "fixed_questions": spec["fixed_questions"],
         "target_id": labeled["target_id"],
         "distractors": labeled["distractors"],
+        "extras": labeled["extras"],
         "setup": {
             "object_poses": poses,
             "state_actions": actions,
-            "removed_ids": removed,
             "lights_off": lights_off,
             "spawn": spawn,
         },
@@ -860,6 +848,11 @@ def write_summary(path, per_level, lines):
     else:
         body.append("No quota moves.")
     body.append("")
+    body.append(
+        "Per-dimension statistics use designed distractors only. "
+        "Extras are logged and are not counted per dimension."
+    )
+    body.append("")
     path.write_text("\n".join(body) + "\n")
 
 
@@ -893,6 +886,9 @@ def generate(args, vocab, feas):
                     tasks.append(task)
                     counts[room] += 1
                     print(f"ok {task['task_id']} {task['scene']} {task['instruction']}", flush=True)
+                    for item in task.get("extras") or []:
+                        indices = ",".join(str(index) for index in item["violates"])
+                        print(f"extra {task['task_id']} {item['object_id']} violates={indices}", flush=True)
     finally:
         controller.stop()
     with out.open("w") as handle:

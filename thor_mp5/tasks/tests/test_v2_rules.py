@@ -103,6 +103,48 @@ def test_distractor_violates_exactly_one_condition():
         raise AssertionError("a second instance that satisfies every condition must fail uniqueness")
 
 
+def test_extras_must_violate_a_condition():
+    satisfying = _world()
+    clone = dict(next(obj for obj in satisfying if obj["objectId"] == "lap-target"))
+    clone["objectId"] = "lap-extra"
+    clone["name"] = "lap-extra"
+    clone["position"] = {"x": 0.2, "y": 1, "z": 0}
+    satisfying.append(clone)
+    try:
+        check_roles(satisfying, _task(), VOCAB)
+    except RoleError as exc:
+        assert "satisfy every condition" in str(exc)
+    else:
+        raise AssertionError("an extra that satisfies every condition must be rejected")
+
+    two = _world()
+    two.append(_laptop("lap-extra", 0.2, 0.0, "shelf", False))
+    labeled = check_roles(two, _task(), VOCAB)
+    assert [item["violates"] for item in labeled["distractors"]] == [0, 1, 2]
+    assert labeled["extras"] == [{"object_id": "lap-extra", "violates": [0, 1]}]
+
+    band = _world()
+    band.append(_laptop("lap-band", 0.8, 0.0, "desk", True))
+    try:
+        check_roles(band, _task(), VOCAB)
+    except RoleError as exc:
+        assert "ambiguity" in str(exc)
+    else:
+        raise AssertionError("an extra at 0.8 m must be rejected")
+
+
+def test_remove_from_scene_is_absent():
+    needle = "Remove" + "FromScene"
+    root = ROOT.parent
+    hits = []
+    for path in root.rglob("*"):
+        if not path.is_file() or "__pycache__" in path.parts:
+            continue
+        if needle in path.read_text(encoding="utf-8", errors="ignore"):
+            hits.append(str(path.relative_to(root)))
+    assert hits == []
+
+
 def test_templates():
     conditions = [
         {"dim": "state", "type": "Laptop", "field": "isOpen", "value": True},

@@ -5,18 +5,20 @@ Does not run unless invoked. A full run needs a GPU and AI2-THOR; --help does no
     python probe_feasibility.py --out feasibility.json
 
 Scenes already present in the output file are skipped, so a stopped run can resume.
+A hung simulator call is recorded for that sub-test, the controller is restarted,
+and the probe continues with the next sub-test.
 """
 
 import argparse
 import json
 import random
+import time
 from collections import defaultdict
 from pathlib import Path
 
 from load_task import (
     ACTION_PHYSICS,
     ACTION_PLACE,
-    ACTION_REMOVE,
     horizontal_distance,
     load_vocab,
     make_controller,
@@ -26,6 +28,7 @@ from load_task import (
 )
 
 CONTAINERS = ("Bowl", "Pot", "SinkBasin")
+ACTION_ORDER = (ACTION_PLACE, ACTION_PHYSICS)
 
 
 def scene_ids(vocab, chosen):
@@ -67,42 +70,149 @@ def _ok(event):
     return bool(event.metadata.get("lastActionSuccess", False))
 
 
-def probe_attributes(controller, scene, vocab):
+def _failure(exc):
+    return {"ok": False, "error": str(exc)[:200]}
+
+
+def _is_failure(value):
+    return isinstance(value, dict) and value.get("ok") is False and "error" in value
+
+
+def _action_result(event):
+    if _ok(event):
+        return {"ok": True, "error": ""}
+    return {"ok": False, "error": _error(event)[:200]}
+
+
+def _small_pickupable(objects):
+    candidates = [obj for obj in objects if obj.get("pickupable")]
+    if not candidates:
+        return None
+
+    def volume(obj):
+        size = (obj.get("axisAlignedBoundingBox") or {}).get("size") or {}
+        dims = [float(size.get(axis) or 0.0) for axis in ("x", "y", "z")]
+        if not any(dims):
+            return 1.0
+        return dims[0] * dims[1] * dims[2]
+
+    return min(candidates, key=volume)
+
+
+class Session:
+    """One controller, replaced after a timeout or a runtime error."""
+
+    def __init__(self, platform, width, height, scene):
+        self.platform = platform
+        self.width = int(width)
+        self.height = int(height)
+        self.restarts = 0
+        self.controller = self._open(scene)
+
+    def _open(self, scene):
+        return make_controller(
+            scene=scene,
+            platform=self.platform,
+            width=self.width,
+            height=self.height,
+            server_timeout=30,
+        )
+
+    def stop(self):
+        try:
+            self.controller.stop()
+        except Exception:
+            pass
+
+    def restart(self, scene):
+        self.restarts += 1
+        self.stop()
+        self.controller = self._open(scene)
+        try:
+            self.controller.reset(scene=scene)
+        except (TimeoutError, RuntimeError):
+            self.restarts += 1
+            self.stop()
+            self.controller = self._open(scene)
+
+    def guard(self, scene, fn):
+        try:
+            return fn(self.controller)
+        except (TimeoutError, RuntimeError) as exc:
+            self.restart(scene)
+            return _failure(exc)
+
+
+def _test_place(controller, scene):
+    controller.reset(scene=scene)
+    obj = _small_pickupable(controller.last_event.metadata["objects"])
+    if obj is None:
+        return {"ok": False, "error": "no pickupable object"}
+    pos = dict(obj["position"])
+    pos["x"] = float(pos["x"]) + 0.1
+    event = controller.step(action=ACTION_PLACE, objectId=obj["objectId"], position=pos)
+    return _action_result(event)
+
+
+def _test_physics(controller, scene):
+    controller.reset(scene=scene)
+    obj = _small_pickupable(controller.last_event.metadata["objects"])
+    if obj is None:
+        return {"ok": False, "error": "no pickupable object"}
+    event = controller.step(action=ACTION_PHYSICS, timeStep=0.05)
+    return _action_result(event)
+
+
+def _attribute_census(controller, scene):
     controller.reset(scene=scene)
     grouped = _by_type(controller.last_event.metadata["objects"])
+    return {name: [_materials(obj) for obj in group] for name, group in grouped.items()}
+
+
+def _attribute_spawn(controller, scene, type_name):
+    controller.reset(scene=scene)
+    before = [obj for obj in controller.last_event.metadata["objects"] if obj.get("objectType") == type_name]
+    entry = {"instances": [_materials(obj) for obj in before], "duplicates_differ": False}
+    if not before:
+        return entry
+    original = _materials(before[0])
+    before_ids = {obj["objectId"] for obj in before}
+    event = controller.step(
+        action="InitialRandomSpawn",
+        randomSeed=1,
+        forceVisible=False,
+        numPlacementAttempts=5,
+        placeStationary=True,
+        numDuplicatesOfType=[{"objectType": type_name, "count": 1}],
+    )
+    if not _ok(event):
+        entry["spawn_error"] = _error(event)[:200]
+        entry["duplicates_differ"] = False
+        return entry
+    spawned = [
+        obj for obj in controller.last_event.metadata["objects"]
+        if obj.get("objectType") == type_name and obj.get("objectId") not in before_ids
+    ]
+    entry["duplicates_differ"] = any(_materials(obj) != original for obj in spawned)
+    return entry
+
+
+def probe_attributes(session, scene, vocab):
+    census = session.guard(scene, lambda controller: _attribute_census(controller, scene))
+    if _is_failure(census):
+        return {"_error": census}
     attribute = {}
-    for type_name, group in grouped.items():
-        if len(group) < 2:
+    for type_name, mats in census.items():
+        if len(mats) < 2:
             continue
-        attribute[type_name] = {
-            "instances": [_materials(obj) for obj in group],
-            "duplicates_differ": False,
-        }
+        attribute[type_name] = {"instances": list(mats), "duplicates_differ": False}
     for type_name in vocab.get("pickupable") or []:
-        if type_name not in grouped:
+        if type_name not in census:
             continue
-        controller.reset(scene=scene)
-        before = [obj for obj in controller.last_event.metadata["objects"] if obj.get("objectType") == type_name]
-        original = _materials(before[0])
-        before_ids = {obj["objectId"] for obj in before}
-        event = controller.step(
-            action="InitialRandomSpawn",
-            randomSeed=1,
-            forceVisible=False,
-            numPlacementAttempts=5,
-            placeStationary=True,
-            numDuplicatesOfType=[{"objectType": type_name, "count": 1}],
+        attribute[type_name] = session.guard(
+            scene,
+            lambda controller, type_name=type_name: _attribute_spawn(controller, scene, type_name),
         )
-        entry = attribute.setdefault(type_name, {"instances": [_materials(obj) for obj in before], "duplicates_differ": False})
-        if not _ok(event):
-            entry["spawn_error"] = _error(event)
-            entry["duplicates_differ"] = False
-            continue
-        spawned = [
-            obj for obj in controller.last_event.metadata["objects"]
-            if obj.get("objectType") == type_name and obj.get("objectId") not in before_ids
-        ]
-        entry["duplicates_differ"] = any(_materials(obj) != original for obj in spawned)
     return attribute
 
 
@@ -113,38 +223,58 @@ def _sees(controller, rng, positions, anchor, object_ids, min_px):
     return search_pose(controller, rng, positions, accept, max_distance=1.0, anchor=anchor) is not None
 
 
-def probe_containment(controller, scene, vocab, rng):
-    min_px = int(vocab.get("min_bbox_px", 16))
+def _present_pairs(controller, scene, vocab):
     controller.reset(scene=scene)
     present = _by_type(controller.last_event.metadata["objects"])
     pickupable = [name for name in vocab.get("pickupable") or [] if name in present]
     containers = [name for name in CONTAINERS if name in present]
+    return pickupable, containers
+
+
+def _containment_pair(controller, scene, type_name, container_type, vocab, rng):
+    min_px = int(vocab.get("min_bbox_px", 16))
+    controller.reset(scene=scene)
+    objects = controller.last_event.metadata["objects"]
+    obj = next((item for item in objects if item.get("objectType") == type_name), None)
+    container = next((item for item in objects if item.get("objectType") == container_type), None)
+    if obj is None or container is None:
+        return False
+    event = controller.step(action=ACTION_PLACE, objectId=obj["objectId"], position=_top_center(container))
+    if not _ok(event):
+        return False
+    event = controller.step(action=ACTION_PHYSICS, timeStep=0.05)
+    if not _ok(event):
+        return False
+    moved = next(
+        (item for item in controller.last_event.metadata["objects"] if item.get("objectId") == obj["objectId"]),
+        None,
+    )
+    inside = bool(moved and container["objectId"] in (moved.get("parentReceptacles") or []))
+    positions = reachable_positions(controller)
+    visible = inside and _sees(controller, rng, positions, moved["position"], [moved["objectId"]], min_px)
+    return bool(inside and visible)
+
+
+def probe_containment(session, scene, vocab, rng, place_ok):
+    listed = session.guard(scene, lambda controller: _present_pairs(controller, scene, vocab))
+    if _is_failure(listed):
+        return {"_error": listed}
+    pickupable, containers = listed
     table = {name: {} for name in pickupable}
     for type_name in pickupable:
         for container_type in containers:
             if type_name == container_type:
                 table[type_name][container_type] = False
                 continue
-            controller.reset(scene=scene)
-            objects = controller.last_event.metadata["objects"]
-            obj = next(item for item in objects if item.get("objectType") == type_name)
-            container = next(item for item in objects if item.get("objectType") == container_type)
-            event = controller.step(action=ACTION_PLACE, objectId=obj["objectId"], position=_top_center(container))
-            if not _ok(event):
-                table[type_name][container_type] = False
+            if not place_ok:
+                table[type_name][container_type] = {"ok": False, "reason": "place_action_failed"}
                 continue
-            event = controller.step(action=ACTION_PHYSICS, timeStep=0.05)
-            if not _ok(event):
-                table[type_name][container_type] = False
-                continue
-            moved = next(
-                (item for item in controller.last_event.metadata["objects"] if item.get("objectId") == obj["objectId"]),
-                None,
+            table[type_name][container_type] = session.guard(
+                scene,
+                lambda controller, type_name=type_name, container_type=container_type: _containment_pair(
+                    controller, scene, type_name, container_type, vocab, rng
+                ),
             )
-            inside = bool(moved and container["objectId"] in (moved.get("parentReceptacles") or []))
-            positions = reachable_positions(controller)
-            visible = inside and _sees(controller, rng, positions, moved["position"], [moved["objectId"]], min_px)
-            table[type_name][container_type] = bool(inside and visible)
     return table
 
 
@@ -166,34 +296,27 @@ def probe_spatial(controller, scene, vocab, rng):
     return {type_name: sorted(refs) for type_name, refs in found.items()}
 
 
-def probe_actions(controller, scene):
-    """Try the removal and placement actions once and keep the success or the error."""
-    controller.reset(scene=scene)
-    obj = next(
-        (item for item in controller.last_event.metadata["objects"] if item.get("pickupable")),
-        None,
-    )
-    results = {}
-    if obj is None:
-        results[ACTION_REMOVE] = {"ok": False, "error": "no pickupable object"}
-        results[ACTION_PLACE] = {"ok": False, "error": "no pickupable object"}
-        return results
-    event = controller.step(action=ACTION_REMOVE, objectId=obj["objectId"])
-    results[ACTION_REMOVE] = {"ok": _ok(event), "error": "" if _ok(event) else _error(event)}
-    controller.reset(scene=scene)
-    obj = next(item for item in controller.last_event.metadata["objects"] if item.get("pickupable"))
-    pos = dict(obj["position"])
-    pos["x"] = float(pos["x"]) + 0.1
-    event = controller.step(action=ACTION_PLACE, objectId=obj["objectId"], position=pos)
-    results[ACTION_PLACE] = {"ok": _ok(event), "error": "" if _ok(event) else _error(event)}
-    return results
-
-
-def probe_scene(controller, scene, vocab, rng):
+def probe_scene(session, scene, vocab, rng):
+    session.restarts = 0
+    started = time.monotonic()
+    place = session.guard(scene, lambda controller: _test_place(controller, scene))
+    physics = session.guard(scene, lambda controller: _test_physics(controller, scene))
+    actions = {
+        ACTION_PLACE: place if isinstance(place, dict) else {"ok": False, "error": "unexpected result"},
+        ACTION_PHYSICS: physics if isinstance(physics, dict) else {"ok": False, "error": "unexpected result"},
+    }
+    attribute = probe_attributes(session, scene, vocab)
+    containment = probe_containment(session, scene, vocab, rng, bool(actions[ACTION_PLACE].get("ok")))
+    spatial = session.guard(scene, lambda controller: probe_spatial(controller, scene, vocab, rng))
+    if _is_failure(spatial):
+        spatial = {"_error": spatial}
     return {
-        "attribute": probe_attributes(controller, scene, vocab),
-        "containment": probe_containment(controller, scene, vocab, rng),
-        "spatial": probe_spatial(controller, scene, vocab, rng),
+        "attribute": attribute,
+        "containment": containment,
+        "spatial": spatial,
+        "actions": actions,
+        "elapsed": time.monotonic() - started,
+        "restarts": session.restarts,
     }
 
 
@@ -207,7 +330,14 @@ def _load(path):
     with path.open() as handle:
         data = json.load(handle)
     for key, value in _empty().items():
-        data.setdefault(key, value)
+        data.setdefault(key, value if not isinstance(value, dict) else dict(value))
+    actions = data.get("actions") or {}
+    per_scene = bool(actions) and all(
+        isinstance(item, dict) and (ACTION_PLACE in item or ACTION_PHYSICS in item)
+        for item in actions.values()
+    )
+    if not per_scene:
+        data["actions"] = {}
     return data
 
 
@@ -218,23 +348,68 @@ def _save(path, data):
     temporary.replace(path)
 
 
+def _attr_pairs(attribute):
+    count = 0
+    for entry in (attribute or {}).values():
+        if not isinstance(entry, dict):
+            continue
+        instances = entry.get("instances")
+        if not isinstance(instances, list):
+            continue
+        if len({tuple(mats) for mats in instances}) >= 2:
+            count += 1
+    return count
+
+
+def _contain_counts(table):
+    ok = 0
+    tried = 0
+    for containers in (table or {}).values():
+        if not isinstance(containers, dict):
+            continue
+        for value in containers.values():
+            tried += 1
+            if value is True:
+                ok += 1
+    return ok, tried
+
+
+def _spatial_count(spatial):
+    total = 0
+    for refs in (spatial or {}).values():
+        if isinstance(refs, list):
+            total += len(refs)
+    return total
+
+
+def _scene_line(scene, probed):
+    ok, tried = _contain_counts(probed["containment"])
+    bits = ",".join(
+        f"{name}:{'ok' if probed['actions'][name].get('ok') else 'fail'}"
+        for name in ACTION_ORDER
+    )
+    return (
+        f"SCENE {scene} secs={probed['elapsed']:.1f} attr={_attr_pairs(probed['attribute'])} "
+        f"contain_ok={ok}/{tried} spatial={_spatial_count(probed['spatial'])} "
+        f"actions={bits} restarts={probed['restarts']}"
+    )
+
+
 def _summary(data):
     attribute_pairs = 0
-    for scene, types in (data.get("attribute") or {}).items():
-        for _type_name, entry in (types or {}).items():
-            sets = {tuple(mats) for mats in entry.get("instances") or []}
-            if len(sets) >= 2:
-                attribute_pairs += 1
+    for _scene, types in (data.get("attribute") or {}).items():
+        attribute_pairs += _attr_pairs(types)
     counts = defaultdict(int)
-    for scene, types in (data.get("containment") or {}).items():
+    for _scene, types in (data.get("containment") or {}).items():
         for type_name, containers in (types or {}).items():
-            for container, ok in (containers or {}).items():
-                if ok:
+            if not isinstance(containers, dict):
+                continue
+            for container, ok in containers.items():
+                if ok is True:
                     counts[(type_name, container)] += 1
     spatial_pairs = 0
-    for scene, types in (data.get("spatial") or {}).items():
-        for _type_name, refs in (types or {}).items():
-            spatial_pairs += len(refs or [])
+    for _scene, types in (data.get("spatial") or {}).items():
+        spatial_pairs += _spatial_count(types)
     print(f"feasible attribute (scene, type) pairs: {attribute_pairs}")
     print("feasible containment pairs (type, container, scenes):")
     if not counts:
@@ -243,10 +418,16 @@ def _summary(data):
         print(f"  {type_name} {container} {count}")
     print(f"spatial pairs: {spatial_pairs}")
     print("actions:")
-    for name, result in (data.get("actions") or {}).items():
-        status = "ok" if result.get("ok") else "fail"
-        detail = result.get("error") or ""
-        print(f"  {name}: {status} {detail}".rstrip())
+    for scene, results in (data.get("actions") or {}).items():
+        if not isinstance(results, dict):
+            continue
+        for name in ACTION_ORDER:
+            result = results.get(name) or {}
+            if not isinstance(result, dict):
+                continue
+            status = "ok" if result.get("ok") else "fail"
+            detail = result.get("error") or ""
+            print(f"  {scene} {name}: {status} {detail}".rstrip())
 
 
 def run(args):
@@ -254,24 +435,23 @@ def run(args):
     path = Path(args.out)
     data = _load(path)
     scenes = scene_ids(vocab, args.scenes)
-    controller = make_controller(platform=args.platform, width=args.width, height=args.height)
+    session = Session(args.platform, args.width, args.height, scenes[0] if scenes else "FloorPlan1")
     rng = random.Random(args.seed)
     try:
         for scene in scenes:
             if scene in data["scenes_done"]:
                 print(f"skip {scene}", flush=True)
                 continue
-            print(f"probe {scene}", flush=True)
-            probed = probe_scene(controller, scene, vocab, rng)
+            probed = probe_scene(session, scene, vocab, rng)
             data["attribute"][scene] = probed["attribute"]
             data["containment"][scene] = probed["containment"]
             data["spatial"][scene] = probed["spatial"]
+            data["actions"][scene] = probed["actions"]
             data["scenes_done"].append(scene)
-            if not data["actions"]:
-                data["actions"] = probe_actions(controller, scene)
+            print(_scene_line(scene, probed), flush=True)
             _save(path, data)
     finally:
-        controller.stop()
+        session.stop()
     _summary(data)
 
 

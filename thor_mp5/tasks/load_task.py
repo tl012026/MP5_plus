@@ -5,7 +5,8 @@
     load_task(controller, task)
 
 v1 records are rejected. Roles are the target plus one same-type distractor per
-object-level condition. Context (lights) has no distractor.
+object-level condition. Other same-type instances stay in the scene and must
+violate at least one object-level condition. Context (lights) has no distractor.
 """
 
 import os
@@ -22,7 +23,6 @@ START_DISTANCE_M = 2.0
 VISIBILITY_M = 1.0
 YAWS = (0, 90, 180, 270)
 
-ACTION_REMOVE = "RemoveFromScene"
 ACTION_PLACE = "PlaceObjectAtPoint"
 ACTION_PHYSICS = "AdvancePhysicsStep"
 
@@ -33,7 +33,7 @@ class RoleError(RuntimeError):
     pass
 
 
-def make_controller(scene="FloorPlan1", platform=None, width=512, height=512):
+def make_controller(scene="FloorPlan1", platform=None, width=512, height=512, server_timeout=30):
     """Headless AI2-THOR. Default platform is CloudRendering (override with AI2THOR_PLATFORM)."""
     from ai2thor.controller import Controller
 
@@ -50,6 +50,7 @@ def make_controller(scene="FloorPlan1", platform=None, width=512, height=512):
         visibilityDistance=1.5,
         renderDepthImage=False,
         renderInstanceSegmentation=True,
+        server_timeout=int(server_timeout),
     )
 
 
@@ -206,9 +207,11 @@ def _require_v2(task):
 
 
 def check_roles(objects, task, vocab=None):
-    """Check target, distractors, uniqueness, and the spatial ambiguity band.
+    """Check target, distractors, extras, uniqueness, and the spatial ambiguity band.
 
-    Returns {"target_id", "distractors"} with distractors ordered by condition index.
+    Returns {"target_id", "distractors", "extras"}. Distractors are one per
+    object-level condition. Extras are every other same-type instance; each must
+    violate at least one of those conditions.
     """
     _require_v2(task)
     vocab = vocab or load_vocab()
@@ -256,15 +259,27 @@ def check_roles(objects, task, vocab=None):
             raise RoleError(f"no distractor violates only condition {index} ({cond['dim']})")
         used.add(match.get("objectId"))
         distractors.append({"object_id": match.get("objectId"), "violates": index})
-    if len(used) != len(group):
-        raise RoleError("a same-type instance is neither the target nor one distractor")
+    extras = []
+    for obj in group:
+        if obj.get("objectId") in used:
+            continue
+        violated = [
+            index for index, cond in wanted
+            if violation_ok(obj, objects, cond, on_surfaces, far)
+        ]
+        if not violated:
+            raise RoleError(f"{obj.get('objectId')} is an extra that violates no object-level condition")
+        extras.append({"object_id": obj.get("objectId"), "violates": violated})
+    extras.sort(key=lambda item: item["object_id"])
+    if "extras" in task and task["extras"] != extras:
+        raise RoleError("recorded extras do not match the scene")
 
     for cond in conditions:
         if cond.get("dim") == "context" and cond.get("value") == "off":
             switches = [obj for obj in objects if obj.get("objectType") == "LightSwitch"]
             if not switches or any(obj.get("isToggled") for obj in switches):
                 raise RoleError("lights are not off")
-    return {"target_id": target.get("objectId"), "distractors": distractors}
+    return {"target_id": target.get("objectId"), "distractors": distractors, "extras": extras}
 
 
 def bbox_shorter_side(box):
@@ -441,7 +456,7 @@ def check_viewpoints(controller, task, vocab=None):
 
 
 def load_task(controller, task, vocab=None):
-    """Reset the scene, remove extras, replay state, restore poses, lights, and the start pose.
+    """Reset the scene, replay state, restore poses, lights, and the start pose.
 
     Raises RoleError when the metadata or the stored viewpoints do not match the task.
     """
@@ -465,11 +480,6 @@ def load_task(controller, task, vocab=None):
             excludedReceptacles=exclude,
         )
         _require(event, f"{task['task_id']} InitialRandomSpawn")
-    for object_id in setup.get("removed_ids") or []:
-        if find_by_id(controller.last_event.metadata["objects"], object_id) is None:
-            continue
-        event = controller.step(action=ACTION_REMOVE, objectId=object_id)
-        _require(event, f"{task['task_id']} {ACTION_REMOVE}")
     for act in setup.get("state_actions") or []:
         obj = find_by_name(controller.last_event.metadata["objects"], act["objectName"])
         if obj is None:

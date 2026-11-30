@@ -90,8 +90,8 @@
     }
   },
   "actions": {
-    "RemoveFromScene": {"ok": true, "error": ""},
-    "PlaceObjectAtPoint": {"ok": true, "error": ""}
+    "PlaceObjectAtPoint": {"ok": true, "error": ""},
+    "AdvancePhysicsStep": {"ok": true, "error": ""}
   },
   "scenes_done": ["FloorPlan1", "FloorPlan201", "FloorPlan301", "FloorPlan401"]
 }
