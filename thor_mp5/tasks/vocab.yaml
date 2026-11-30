@@ -1,4 +1,4 @@
-# Conditional object search, schema v2.
+# Conditional object search, schema v3. Tasks describe the scene as it loads.
 # near_threshold_m: a spatial target is this close (horizontal) to a reference.
 # spatial_far_m: a spatial distractor is at least this far from every reference.
 # Ambiguous band is the open interval between those two distances.
@@ -13,12 +13,12 @@ render_size: 512
 containers: [Bowl, Pot, SinkBasin]
 closed_containers: [Fridge, Cabinet, Drawer, Microwave, Box, Safe]
 
-# Tasks per room inside one level. These four numbers sum to 20.
+# Pairs per room inside one level. These four numbers sum to 10.
 level_room_counts:
-  kitchen: 6
-  bedroom: 6
-  living: 4
-  bathroom: 4
+  kitchen: 3
+  bedroom: 3
+  living: 2
+  bathroom: 2
 
 rooms:
   kitchen:

@@ -1,0 +1,63 @@
+{
+  "FloorPlan1": {
+    "objects": [
+      {"objectType": "Bread", "objectId": "bread", "name": "bread", "position": {"x": 0.0, "y": 1.0, "z": 0.0}, "parentReceptacles": ["counter"], "isSliced": false},
+      {"objectType": "Bread", "objectId": "bread-far", "name": "bread-far", "position": {"x": 5.0, "y": 1.0, "z": 0.0}, "parentReceptacles": [], "isSliced": false},
+      {"objectType": "CounterTop", "objectId": "counter", "name": "counter", "position": {"x": 0.0, "y": 0.9, "z": 0.0}},
+      {"objectType": "DiningTable", "objectId": "table", "name": "table", "position": {"x": 2.0, "y": 0.7, "z": 2.0}},
+      {"objectType": "StoveBurner", "objectId": "burner", "name": "burner", "position": {"x": 1.5, "y": 0.9, "z": 0.0}},
+      {"objectType": "CoffeeMachine", "objectId": "coffee", "name": "coffee", "position": {"x": 0.3, "y": 1.0, "z": 0.2}},
+      {"objectType": "Toaster", "objectId": "toaster", "name": "toaster", "position": {"x": 3.0, "y": 1.0, "z": 0.0}},
+      {"objectType": "HousePlant", "objectId": "plant", "name": "plant", "position": {"x": 0.8, "y": 1.0, "z": 0.0}},
+      {"objectType": "Fridge", "objectId": "fridge", "name": "fridge", "position": {"x": 4.0, "y": 0.0, "z": 4.0}, "isOpen": false},
+      {"objectType": "Apple", "objectId": "apple", "name": "apple", "position": {"x": 4.0, "y": 1.0, "z": 4.0}, "parentReceptacles": ["fridge"]},
+      {"objectType": "LightSwitch", "objectId": "switch-k", "name": "switch-k", "position": {"x": 0.0, "y": 1.5, "z": 0.0}, "isToggled": true}
+    ],
+    "reachable": [
+      {"position": {"x": 0.2, "y": 0.0, "z": 0.2}, "visible": ["bread", "coffee"]},
+      {"position": {"x": 0.0, "y": 0.0, "z": 3.5}, "visible": []}
+    ]
+  },
+  "FloorPlan201": {
+    "objects": [
+      {"objectType": "Laptop", "objectId": "laptop-l", "name": "laptop-l", "position": {"x": 0.0, "y": 1.0, "z": 0.0}, "parentReceptacles": ["coffee-table"], "isOpen": false},
+      {"objectType": "CoffeeTable", "objectId": "coffee-table", "name": "coffee-table", "position": {"x": 0.0, "y": 0.4, "z": 0.0}},
+      {"objectType": "SideTable", "objectId": "side-l", "name": "side-l", "position": {"x": 2.0, "y": 0.4, "z": 2.0}},
+      {"objectType": "Television", "objectId": "tv", "name": "tv", "position": {"x": 0.3, "y": 1.0, "z": 0.2}},
+      {"objectType": "FloorLamp", "objectId": "floor-lamp", "name": "floor-lamp", "position": {"x": 3.0, "y": 1.0, "z": 0.0}},
+      {"objectType": "LightSwitch", "objectId": "switch-l", "name": "switch-l", "position": {"x": 0.0, "y": 1.5, "z": 0.0}, "isToggled": true}
+    ],
+    "reachable": [
+      {"position": {"x": 0.2, "y": 0.0, "z": 0.2}, "visible": ["laptop-l", "tv"]},
+      {"position": {"x": 0.0, "y": 0.0, "z": 3.5}, "visible": []}
+    ]
+  },
+  "FloorPlan301": {
+    "objects": [
+      {"objectType": "Laptop", "objectId": "laptop-b", "name": "laptop-b", "position": {"x": 0.0, "y": 1.0, "z": 0.0}, "parentReceptacles": ["desk"], "isOpen": false},
+      {"objectType": "Desk", "objectId": "desk", "name": "desk", "position": {"x": 0.0, "y": 0.7, "z": 0.0}},
+      {"objectType": "SideTable", "objectId": "side-b", "name": "side-b", "position": {"x": 2.0, "y": 0.4, "z": 2.0}},
+      {"objectType": "DeskLamp", "objectId": "desk-lamp", "name": "desk-lamp", "position": {"x": 0.3, "y": 1.0, "z": 0.2}},
+      {"objectType": "Pillow", "objectId": "pillow", "name": "pillow", "position": {"x": 3.0, "y": 1.0, "z": 0.0}},
+      {"objectType": "LightSwitch", "objectId": "switch-b", "name": "switch-b", "position": {"x": 0.0, "y": 1.5, "z": 0.0}, "isToggled": true}
+    ],
+    "reachable": [
+      {"position": {"x": 0.2, "y": 0.0, "z": 0.2}, "visible": ["laptop-b", "desk-lamp"]},
+      {"position": {"x": 0.0, "y": 0.0, "z": 3.5}, "visible": []}
+    ]
+  },
+  "FloorPlan401": {
+    "objects": [
+      {"objectType": "SoapBottle", "objectId": "soap", "name": "soap", "position": {"x": 0.0, "y": 1.0, "z": 0.0}, "parentReceptacles": ["bath-counter"]},
+      {"objectType": "CounterTop", "objectId": "bath-counter", "name": "bath-counter", "position": {"x": 0.0, "y": 0.9, "z": 0.0}},
+      {"objectType": "Toilet", "objectId": "toilet", "name": "toilet", "position": {"x": 2.0, "y": 0.4, "z": 0.0}},
+      {"objectType": "Sink", "objectId": "sink", "name": "sink", "position": {"x": 0.3, "y": 1.0, "z": 0.2}},
+      {"objectType": "Mirror", "objectId": "mirror", "name": "mirror", "position": {"x": 3.0, "y": 1.0, "z": 0.0}},
+      {"objectType": "LightSwitch", "objectId": "switch-a", "name": "switch-a", "position": {"x": 0.0, "y": 1.5, "z": 0.0}, "isToggled": true}
+    ],
+    "reachable": [
+      {"position": {"x": 0.2, "y": 0.0, "z": 0.2}, "visible": ["soap", "sink"]},
+      {"position": {"x": 0.0, "y": 0.0, "z": 3.5}, "visible": []}
+    ]
+  }
+}

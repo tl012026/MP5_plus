@@ -1,20 +1,18 @@
-"""Generate v2 conditional object-search tasks for AI2-THOR.
+"""Sample v3 search episodes from a scene's native object metadata.
 
-    python generate_tasks.py --per-level 20 --seed 0 --feasibility feasibility.json --out tasks_v2.jsonl
-    python generate_tasks.py --dry-run 8 --seed 0 --feasibility tests/fixtures/feasibility_fixture.json
-    python generate_tasks.py --verify tasks_v2.jsonl
+Nothing is moved, spawned, or removed. A pair is one positive episode and one
+negative episode about the same target. The negative episode makes exactly one
+condition false.
 
-The first and third commands start AI2-THOR. --dry-run does not.
-InitialRandomSpawn's count is the number of extra copies on top of objects already in the scene.
-Same-type instances beyond the target and its distractors stay in the scene.
-Each one must violate at least one object-level condition.
+    python generate_tasks.py --pairs-per-level 10 --seed 0 --out tasks_v3.jsonl
+    python generate_tasks.py --dry-run 4 --seed 0
 """
 
 import argparse
 import json
 import random
 import sys
-from collections import Counter
+from itertools import combinations, product
 from pathlib import Path
 
 import yaml
@@ -22,25 +20,23 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from load_task import (  # noqa: E402
-    ACTION_PICKUP,
-    ACTION_PUT,
-    CONTAINERS,
     DIM_ORDER,
+    FAR_M,
+    NEAR_M,
     RoleError,
-    check_roles,
+    assess,
     find_by_id,
     horizontal_distance,
-    instances_of,
     make_controller,
-    metadata_visible,
-    object_conditions,
-    object_poses,
     on_surfaces_for,
+    parent_types,
+    pose_record,
+    project_target,
     reachable_positions,
-    receptacle_ids,
-    search_pose,
+    ref_distances,
     shut_in_closed,
-    visible_enough,
+    spatial_ambiguous,
+    teleport,
 )
 
 ROOM_ORDER = ("kitchen", "bedroom", "living", "bathroom")
@@ -63,112 +59,41 @@ def load_named_vocab(path):
     return vocab
 
 
-def load_feasibility(paths):
-    """Merge feasibility files by scene. The same scene in two files is an error."""
-    if isinstance(paths, (str, Path)):
-        paths = [paths]
-    merged = {"containment": {}, "spatial": {}, "scenes_done": []}
-    origin = {}
-    for path in paths:
-        with open(path) as handle:
-            data = json.load(handle)
-        scenes = set()
-        for section in ("containment", "spatial"):
-            for scene, payload in (data.get(section) or {}).items():
-                scenes.add(scene)
-                bucket = merged[section]
-                if scene in bucket and origin.get(scene) != str(path):
-                    raise SystemExit(f"duplicate scene {scene}")
-                bucket[scene] = payload
-        scenes.update(data.get("scenes_done") or [])
-        for scene in sorted(scenes):
-            previous = origin.get(scene)
-            if previous is not None and previous != str(path):
-                raise SystemExit(f"duplicate scene {scene}")
-            origin[scene] = str(path)
-        for scene in data.get("scenes_done") or []:
-            if scene not in merged["scenes_done"]:
-                merged["scenes_done"].append(scene)
-    return merged
-
-
 def default_fixture():
-    return Path(__file__).resolve().parent / "tests" / "fixtures" / "feasibility_fixture.json"
+    return Path(__file__).resolve().parent / "tests" / "fixtures" / "metadata_fixture.json"
 
 
-def level_can_fill(level, available):
-    """True when some dim set for this scene and type can satisfy the level row."""
-    level = int(level)
-    if level == 1:
-        return "state" in available or "support" in available
-    pool = [dim for dim in OBJECT_DIMS if dim in available]
-    if level == 2:
-        return len(pool) >= 2
-    if level == 3:
-        return {"state", "support", "spatial"} <= set(available)
-    if level == 4:
-        return {"state", "support", "spatial"} <= set(available)
-    raise RuntimeError(f"unknown level {level}")
+def load_metadata(path):
+    with open(path) as handle:
+        return json.load(handle)
 
 
-def room_can_fill(level, room, vocab, feas):
-    info = vocab["rooms"][room]
-    for scene in info["scene_ids"]:
-        for target_type in info["targets"]:
-            if level_can_fill(level, feasible_dims(scene, target_type, room, vocab, feas)):
-                return True
-    return False
-
-
-def assign_level_quotas(per_level, vocab, feas):
-    """Move an infeasible room's whole quota round-robin onto the feasible rooms.
-
-    Recipient order is kitchen, living, bedroom, bathroom, skipping infeasible rooms.
-    The level total stays ``per_level``. No feasible room raises SystemExit.
-    """
-    base = room_quotas(per_level, vocab)
-    quotas = {}
-    lines = []
-    gifts = {}
-    for level in (1, 2, 3, 4):
-        feasible = [room for room in REDISTRIBUTE_ORDER if room_can_fill(level, room, vocab, feas)]
-        if not feasible:
-            raise SystemExit(f"no feasible room for level {level}")
-        counts = {room: (base[room] if room in feasible else 0) for room in ROOM_ORDER}
-        gifts[level] = {}
-        for room in REDISTRIBUTE_ORDER:
-            if room in feasible or base[room] == 0:
-                continue
-            given = {dest: 0 for dest in feasible}
-            sequence = []
-            for index in range(base[room]):
-                dest = feasible[index % len(feasible)]
-                given[dest] += 1
-                counts[dest] += 1
-                sequence.append(dest)
-            gifts[level][room] = sequence
-            parts = [f"{dest}:{given[dest]}" for dest in REDISTRIBUTE_ORDER if given.get(dest)]
-            lines.append(
-                f"QUOTA level={level} from={room} moved={base[room]} to={','.join(parts)}"
-            )
-        if sum(counts.values()) != per_level:
-            raise SystemExit(f"level {level} quota sum {sum(counts.values())} != {per_level}")
-        quotas[level] = counts
-    return {"quotas": quotas, "lines": lines, "gifts": gifts}
-
-
-def room_quotas(per_level, vocab):
+def room_quotas(pairs_per_level, vocab):
     base = vocab["level_room_counts"]
     total = sum(int(base[room]) for room in ROOM_ORDER)
-    if per_level == total:
+    if pairs_per_level == total:
         return {room: int(base[room]) for room in ROOM_ORDER}
-    raw = {room: per_level * int(base[room]) / total for room in ROOM_ORDER}
+    raw = {room: pairs_per_level * int(base[room]) / total for room in ROOM_ORDER}
     floors = {room: int(raw[room]) for room in ROOM_ORDER}
-    left = per_level - sum(floors.values())
+    left = pairs_per_level - sum(floors.values())
     ranked = sorted(ROOM_ORDER, key=lambda room: (raw[room] - floors[room], int(base[room])), reverse=True)
     for room in ranked[:left]:
         floors[room] += 1
     return floors
+
+
+def level_can_fill(level, dims):
+    dims = set(dims)
+    level = int(level)
+    if level == 1:
+        return bool(dims & {"state", "support"})
+    if level == 2:
+        return len(dims & set(OBJECT_DIMS)) >= 2
+    if level == 3:
+        return {"state", "support", "spatial"} <= dims
+    if level == 4:
+        return {"state", "support", "spatial", "context"} <= dims
+    raise RuntimeError(f"unknown level {level}")
 
 
 def phrase(name):
@@ -190,25 +115,12 @@ def article(text):
 
 
 def excluded_ref_types(vocab, target_type):
-    """Spatial references are never the target, a support surface, or a container."""
     banned = {target_type}
     banned.update(vocab.get("containers") or [])
+    banned.update(vocab.get("closed_containers") or [])
     for room in vocab["rooms"].values():
         banned.update(room.get("open_surfaces") or [])
     return banned
-
-
-def spatial_ref_types(scene, target_type, vocab, feas):
-    banned = excluded_ref_types(vocab, target_type)
-    raw = _entry(feas, "spatial", scene, target_type)
-    if not isinstance(raw, list):
-        return []
-    refs = []
-    for ref in raw:
-        if ref in banned or ref in refs:
-            continue
-        refs.append(ref)
-    return refs
 
 
 def condition_phrase(cond):
@@ -244,8 +156,7 @@ def fixed_question(target_type, cond):
 
 def render_instruction(target_type, conditions):
     by_dim = {cond["dim"]: cond for cond in conditions}
-    noun = phrase(target_type)
-    sentence = f"Find the {noun}"
+    sentence = f"Find the {phrase(target_type)}"
     for dim in ("state", "support", "spatial"):
         if dim in by_dim:
             sentence += " " + condition_phrase(by_dim[dim])
@@ -259,567 +170,507 @@ def render_questions(target_type, conditions):
     return [fixed_question(target_type, cond) for cond in ordered]
 
 
-def _entry(feas, section, scene, type_name):
-    return ((feas.get(section) or {}).get(scene) or {}).get(type_name)
+def _state_spec(vocab, target_type):
+    return (vocab.get("states") or {}).get(target_type)
 
 
-def feasible_dims(scene, target_type, room, vocab, feas):
-    dims = set()
-    if target_type in (vocab.get("states") or {}):
-        dims.add("state")
-    surfaces = on_surfaces_for(room, vocab)
-    containers = [
-        name for name in vocab.get("containers") or ()
-        if (_entry(feas, "containment", scene, target_type) or {}).get(name) is True
-    ]
-    if len(surfaces) >= 2 or containers:
-        dims.add("support")
-    if spatial_ref_types(scene, target_type, vocab, feas):
-        dims.add("spatial")
-    return dims
+def _can_set(obj, spec, want):
+    have = bool(obj.get(spec["property"]))
+    if have == want:
+        return True
+    action = spec["true_action"] if want else spec["false_action"]
+    return bool(action)
 
 
-def choose_dims(rng, level, available):
-    """Return a list of dim names, or None when this scene and type cannot fill the level."""
-    level = int(level)
-    if level == 1:
-        pool = [dim for dim in ("state", "support") if dim in available]
-        if not pool:
-            return None
-        return [rng.choice(pool)]
-    if level == 2:
-        pool = [dim for dim in OBJECT_DIMS if dim in available]
-        if len(pool) < 2:
-            return None
-        return rng.sample(pool, 2)
-    if level == 3:
-        if not {"state", "support", "spatial"} <= set(available):
-            return None
-        return ["state", "support", "spatial"]
-    if level == 4:
-        if not {"state", "support", "spatial"} <= set(available):
-            return None
-        return ["state", "support", "spatial", "context"]
-    raise RuntimeError(f"unknown level {level}")
+def _state_actions(obj, spec, want):
+    have = bool(obj.get(spec["property"]))
+    if have == want:
+        return []
+    action = spec["true_action"] if want else spec["false_action"]
+    if not action:
+        return None
+    return [{"objectName": obj.get("name"), "action": action}]
 
 
-def _support_choices(scene, target_type, room, vocab, feas):
-    choices = []
-    surfaces = on_surfaces_for(room, vocab)
-    if len(surfaces) >= 2:
-        choices.append(("on", surfaces))
-    containers = [
-        name for name in vocab.get("containers") or ()
-        if (_entry(feas, "containment", scene, target_type) or {}).get(name) is True
-    ]
-    if containers:
-        choices.append(("in", containers))
-    return choices
+def _support_options(obj, objects, room, vocab):
+    kinds = set(parent_types(obj, objects))
+    options = []
+    for kind in on_surfaces_for(room, vocab):
+        if kind in kinds:
+            options.append({"dim": "support", "rel": "on", "receptacle": kind})
+    for kind in vocab.get("containers") or []:
+        if kind in kinds:
+            options.append({"dim": "support", "rel": "in", "receptacle": kind})
+    return options
 
 
-def fill_conditions(rng, dims, scene, target_type, room, vocab, feas):
-    chosen = set(dims)
-    conditions = []
-    if "state" in chosen:
-        spec = vocab["states"][target_type]
-        conditions.append({
+def _spatial_near(obj, objects, vocab):
+    banned = excluded_ref_types(vocab, obj.get("objectType"))
+    present = {}
+    for other in objects:
+        present.setdefault(other.get("objectType"), []).append(other)
+    options = []
+    for ref_type in sorted(present):
+        if ref_type in banned:
+            continue
+        dists = ref_distances(obj, objects, ref_type)
+        if not dists or any(spatial_ambiguous(dist) for dist in dists):
+            continue
+        if min(dists) <= NEAR_M:
+            options.append({
+                "dim": "spatial",
+                "rel": "next_to",
+                "ref_type": ref_type,
+                "max_dist": NEAR_M,
+            })
+    return options
+
+
+def _context_option(objects):
+    if any(obj.get("objectType") == "LightSwitch" for obj in objects):
+        return [{"dim": "context", "field": "lights", "value": "off"}]
+    return []
+
+
+def catalog(obj, objects, room, vocab):
+    options = {"state": [], "support": [], "spatial": [], "context": []}
+    spec = _state_spec(vocab, obj.get("objectType"))
+    if spec and _can_set(obj, spec, True) and _can_set(obj, spec, False):
+        options["state"].append({
             "dim": "state",
-            "type": target_type,
+            "type": obj.get("objectType"),
             "field": spec["property"],
             "value": True,
         })
-    if "support" in chosen:
-        choices = _support_choices(scene, target_type, room, vocab, feas)
-        if not choices:
-            return None
-        rel, options = rng.choice(choices)
-        conditions.append({"dim": "support", "rel": rel, "receptacle": rng.choice(list(options))})
-    if "spatial" in chosen:
-        refs = spatial_ref_types(scene, target_type, vocab, feas)
-        if not refs:
-            return None
-        conditions.append({
-            "dim": "spatial",
-            "rel": "next_to",
-            "ref_type": rng.choice(list(refs)),
-            "max_dist": float(vocab["near_threshold_m"]),
-        })
-    if "context" in chosen:
-        conditions.append({"dim": "context", "field": "lights", "value": "off"})
-    conditions.sort(key=lambda cond: DIM_ORDER.index(cond["dim"]))
-    return conditions
+    options["support"] = _support_options(obj, objects, room, vocab)
+    options["spatial"] = _spatial_near(obj, objects, vocab)
+    options["context"] = _context_option(objects)
+    return options
 
 
-def sample_spec(rng, level, room, vocab, feas):
-    info = vocab["rooms"][room]
-    scenes = list(info["scene_ids"])
-    rng.shuffle(scenes)
-    types = list(info["targets"])
-    rng.shuffle(types)
+def dim_plans(level, options):
+    dims = {dim for dim, choices in options.items() if choices}
+    level = int(level)
+    if level == 1:
+        return [[dim] for dim in ("state", "support") if dim in dims]
+    if level == 2:
+        pool = [dim for dim in OBJECT_DIMS if dim in dims]
+        return [list(combo) for combo in combinations(pool, 2)]
+    if level == 3 and {"state", "support", "spatial"} <= dims:
+        return [["state", "support", "spatial"]]
+    if level == 4 and {"state", "support", "spatial", "context"} <= dims:
+        return [["state", "support", "spatial", "context"]]
+    return []
+
+
+def _sort_conditions(conditions):
+    return sorted(conditions, key=lambda cond: DIM_ORDER.index(cond["dim"]))
+
+
+def _neg_replacements(cond, obj, objects, room, vocab):
+    dim = cond["dim"]
+    if dim in ("state", "context"):
+        return [dict(cond)]
+    if dim == "support":
+        present = {item.get("objectType") for item in objects}
+        parents = set(parent_types(obj, objects))
+        alts = []
+        for kind in on_surfaces_for(room, vocab):
+            if kind in present and kind not in parents:
+                alts.append({"dim": "support", "rel": "on", "receptacle": kind})
+        for kind in vocab.get("containers") or []:
+            if kind in present and kind not in parents:
+                alts.append({"dim": "support", "rel": "in", "receptacle": kind})
+        alts.sort(key=lambda item: item["receptacle"])
+        return alts
+    if dim == "spatial":
+        banned = excluded_ref_types(vocab, obj.get("objectType"))
+        present = sorted({item.get("objectType") for item in objects})
+        alts = []
+        for ref_type in present:
+            if ref_type in banned:
+                continue
+            dists = ref_distances(obj, objects, ref_type)
+            if dists and all(dist >= FAR_M for dist in dists):
+                alts.append({
+                    "dim": "spatial",
+                    "rel": "next_to",
+                    "ref_type": ref_type,
+                    "max_dist": NEAR_M,
+                })
+        return alts
+    return []
+
+
+def _candidates(meta, room, vocab):
+    closed = list(vocab.get("closed_containers") or [])
+    targets = set(vocab["rooms"][room]["targets"])
+    found = []
+    for obj in meta["objects"]:
+        if obj.get("objectType") not in targets:
+            continue
+        if shut_in_closed(obj, meta["objects"], closed):
+            continue
+        found.append(obj)
+    return found
+
+
+def _spot_visible(spot, object_id):
+    return object_id in set(spot.get("visible") or [])
+
+
+def _ref_visible(spot, target, objects, spatial):
+    """A near reference must be visible. A far reference (the negative) must be visible too."""
+    max_dist = float(spatial.get("max_dist", NEAR_M))
+    refs = [ref for ref in objects if ref.get("objectType") == spatial["ref_type"]]
+    near = [
+        ref for ref in refs
+        if horizontal_distance(ref["position"], target["position"]) <= max_dist
+    ]
+    wanted = near or refs
+    return any(_spot_visible(spot, ref["objectId"]) for ref in wanted)
+
+
+def _candidate_spot(meta, target, objects, conditions, vocab):
+    spatial = next((cond for cond in conditions if cond["dim"] == "spatial"), None)
+    limit = float(vocab.get("visibility_m", 1.0))
+    for spot in meta.get("reachable") or []:
+        if horizontal_distance(spot["position"], target["position"]) > limit:
+            continue
+        if not _spot_visible(spot, target["objectId"]):
+            continue
+        if spatial is None or _ref_visible(spot, target, objects, spatial):
+            return spot
+    return None
+
+
+def _start_spot(meta, target, vocab):
+    limit = float(vocab.get("start_distance_m", 2.0))
+    for spot in meta.get("reachable") or []:
+        if horizontal_distance(spot["position"], target["position"]) < limit:
+            continue
+        if _spot_visible(spot, target["objectId"]):
+            continue
+        return spot
+    return None
+
+
+def _start_pose(meta, target, objects, pos_conditions, neg_conditions, vocab):
+    if "reachable" not in meta:
+        return {"deferred": True}
+    if _candidate_spot(meta, target, objects, pos_conditions, vocab) is None:
+        return None
+    if _candidate_spot(meta, target, objects, neg_conditions, vocab) is None:
+        return None
+    spot = _start_spot(meta, target, vocab)
+    if spot is None:
+        return None
+    return pose_record(spot["position"])
+
+
+def _episode(polarity, conditions, obj, objects, level, scene, room, vocab, lights_off, violated, start, seed):
+    spec = _state_spec(vocab, obj.get("objectType"))
+    state_cond = next((cond for cond in conditions if cond["dim"] == "state"), None)
+    actions = []
+    if state_cond and spec:
+        want = False if violated is not None and conditions[violated]["dim"] == "state" and polarity == "neg" else True
+        if polarity == "pos":
+            want = True
+        actions = _state_actions(obj, spec, want)
+        if actions is None:
+            return None
+    episode = {
+        "schema": "v3",
+        "polarity": polarity,
+        "level": int(level),
+        "scene": scene,
+        "room": room,
+        "target_type": obj.get("objectType"),
+        "target_id": obj.get("objectId"),
+        "conditions": conditions,
+        "instruction": render_instruction(obj.get("objectType"), conditions),
+        "fixed_questions": render_questions(obj.get("objectType"), conditions),
+        "setup": {"state_actions": actions, "lights_off": bool(lights_off)},
+        "start_pose": start,
+        "max_steps": int(vocab.get("max_steps", 250)),
+        "seed": int(seed),
+    }
+    if polarity == "neg":
+        episode["violated"] = violated
+    projected = project_target(objects, episode)
+    try:
+        episode["others"] = assess(projected, episode, vocab)
+    except RoleError:
+        return None
+    if start is None:
+        return None
+    return episode
+
+
+def iter_pairs(level, obj, meta, scene, room, vocab, seed):
+    objects = meta["objects"]
+    options = catalog(obj, objects, room, vocab)
+    for plan in dim_plans(level, options):
+        ordered = sorted(plan, key=DIM_ORDER.index)
+        pools = [options[dim] for dim in ordered]
+        for combo in product(*pools):
+            conditions = _sort_conditions(list(combo))
+            for index, cond in enumerate(conditions):
+                for replacement in _neg_replacements(cond, obj, objects, room, vocab):
+                    neg_conditions = list(conditions)
+                    neg_conditions[index] = replacement
+                    violated = index
+                    pos_lights = any(item["dim"] == "context" for item in conditions)
+                    neg_lights = pos_lights and conditions[index]["dim"] != "context"
+                    start = _start_pose(meta, obj, objects, conditions, neg_conditions, vocab)
+                    if start is None:
+                        continue
+                    pos = _episode(
+                        "pos", conditions, obj, objects, level, scene, room, vocab,
+                        pos_lights, None, start, seed,
+                    )
+                    neg = _episode(
+                        "neg", neg_conditions, obj, objects, level, scene, room, vocab,
+                        neg_lights, violated, start, seed,
+                    )
+                    if pos and neg:
+                        yield pos, neg
+
+
+def room_can_fill(level, room, vocab, cache):
+    for scene in vocab["rooms"][room]["scene_ids"]:
+        meta = cache.get(scene)
+        if not meta:
+            continue
+        for obj in _candidates(meta, room, vocab):
+            if any(iter_pairs(level, obj, meta, scene, room, vocab, seed=0)):
+                return True
+    return False
+
+
+def assign_level_quotas(pairs_per_level, vocab, cache):
+    """Move an infeasible room's whole quota round-robin onto the feasible rooms."""
+    base = room_quotas(pairs_per_level, vocab)
+    quotas = {}
+    lines = []
+    gifts = {}
+    for level in (1, 2, 3, 4):
+        feasible = [room for room in REDISTRIBUTE_ORDER if room_can_fill(level, room, vocab, cache)]
+        if not feasible:
+            raise SystemExit(f"no feasible room for level {level}")
+        counts = {room: (base[room] if room in feasible else 0) for room in ROOM_ORDER}
+        gifts[level] = {}
+        for room in REDISTRIBUTE_ORDER:
+            if room in feasible or base[room] == 0:
+                continue
+            given = {dest: 0 for dest in feasible}
+            sequence = []
+            for index in range(base[room]):
+                dest = feasible[index % len(feasible)]
+                given[dest] += 1
+                counts[dest] += 1
+                sequence.append(dest)
+            gifts[level][room] = sequence
+            parts = [f"{dest}:{given[dest]}" for dest in REDISTRIBUTE_ORDER if given.get(dest)]
+            lines.append(
+                f"QUOTA level={level} from={room} moved={base[room]} to={','.join(parts)}"
+            )
+        if sum(counts.values()) != pairs_per_level:
+            raise SystemExit(f"level {level} quota sum {sum(counts.values())} != {pairs_per_level}")
+        quotas[level] = counts
+    return {"quotas": quotas, "lines": lines, "gifts": gifts}
+
+
+def sample_pair(rng, level, room, vocab, cache, seed):
+    """Pick a positive spec, then one of its conditions, uniformly, to make false."""
+    specs = {}
+    scenes = [scene for scene in vocab["rooms"][room]["scene_ids"] if scene in cache]
     for scene in scenes:
-        for target_type in types:
-            available = feasible_dims(scene, target_type, room, vocab, feas)
-            dims = choose_dims(rng, level, available)
-            if not dims:
-                continue
-            conditions = fill_conditions(rng, dims, scene, target_type, room, vocab, feas)
-            if not conditions:
-                continue
-            return {
-                "schema": "v2",
-                "level": int(level),
-                "room": room,
-                "scene": scene,
-                "target_type": target_type,
-                "conditions": conditions,
-                "instruction": render_instruction(target_type, conditions),
-                "fixed_questions": render_questions(target_type, conditions),
-                "open_surfaces": on_surfaces_for(room, vocab),
-                "closed_containers": list(vocab["closed_containers"]),
-                "near_threshold_m": float(vocab["near_threshold_m"]),
-                "max_steps": int(vocab.get("max_steps", 250)),
-            }
-    raise RuntimeError(f"no feasible L{level} spec in {room}")
+        meta = cache[scene]
+        for obj in _candidates(meta, room, vocab):
+            for pos, neg in iter_pairs(level, obj, meta, scene, room, vocab, seed):
+                key = (pos["scene"], pos["target_id"], json.dumps(pos["conditions"], sort_keys=True))
+                bucket = specs.setdefault(key, {"pos": pos, "by_index": {}})
+                bucket["by_index"].setdefault(neg["violated"], []).append(neg)
+    if not specs:
+        raise RuntimeError(f"no feasible L{level} pair in {room}")
+    bucket = rng.choice(list(specs.values()))
+    index = rng.choice(sorted(bucket["by_index"]))
+    neg = rng.choice(bucket["by_index"][index])
+    return bucket["pos"], neg
 
 
-def spec_obeys_level(spec):
-    conditions = spec["conditions"]
+def episode_obeys_level(episode):
+    conditions = episode["conditions"]
     dims = [cond["dim"] for cond in conditions]
-    if len(dims) != len(set(dims)):
-        return False
     if dims != sorted(dims, key=DIM_ORDER.index):
         return False
-    if "context" in dims and dims[-1] != "context":
+    if len(dims) != len(set(dims)):
         return False
-    support = [cond for cond in conditions if cond["dim"] == "support"]
-    if len(support) > 1:
-        return False
-    level = int(spec["level"])
-    n = len(conditions)
+    level = int(episode["level"])
     if level == 1:
-        return n == 1 and dims[0] in ("state", "support")
+        return dims in (["state"], ["support"])
     if level == 2:
-        return n == 2 and set(dims) <= set(OBJECT_DIMS)
+        return len(dims) == 2 and set(dims) <= set(OBJECT_DIMS)
     if level == 3:
-        return set(dims) == {"state", "support", "spatial"}
+        return dims == ["state", "support", "spatial"]
     if level == 4:
         return dims == ["state", "support", "spatial", "context"]
     return False
 
 
-def _objects_of_type(objects, type_name):
-    return [obj for obj in objects if obj.get("objectType") == type_name]
+def _stamp(pair, pair_id, seed):
+    for episode in pair:
+        episode["pair_id"] = pair_id
+        episode["seed"] = int(seed)
+    return pair
 
 
-def plan_state_actions(assigned, state_cond, state_index, vocab):
-    """Actions that make every role match the state column. None when a value cannot be set."""
-    if not state_cond:
-        return []
-    spec = vocab["states"][state_cond["type"]]
-    actions = []
-    for index, obj in assigned:
-        want = False if index == state_index else bool(state_cond["value"])
-        have = bool(obj.get(spec["property"]))
-        if have == want:
-            continue
-        action = spec["true_action"] if want else spec["false_action"]
-        if not action:
-            return None
-        actions.append({"objectName": obj.get("name"), "action": action})
-    return actions
-
-
-def _assign(usable, conditions):
-    """Pair instances with the target (index None) and each object-condition distractor."""
-    wanted = object_conditions(conditions)
-    if len(usable) < 1 + len(wanted):
-        return None
-    chosen = list(usable[: 1 + len(wanted)])
-    assigned = [(None, chosen[0])]
-    for slot, obj in zip(wanted, chosen[1:]):
-        assigned.append((slot[0], obj))
-    return assigned
-
-
-def _step_ok(event, what):
-    if not event.metadata.get("lastActionSuccess", False):
-        message = event.metadata.get("errorMessage") or "action failed"
-        raise RoleError(f"{what}: {message}")
-    return event
-
-
-def _receptacle(objects, type_name, skip_ids):
-    for obj in objects:
-        if obj.get("objectType") == type_name and obj.get("objectId") not in skip_ids:
-            return obj
-    return None
-
-
-def _visible_in_receptacle(controller, rng, obj, min_px):
-    positions = reachable_positions(controller)
-
-    def accept(event):
-        return visible_enough(event, obj["objectId"], min_px)
-
-    return search_pose(
-        controller, rng, positions, accept, max_distance=1.0, anchor=obj["position"],
-    ) is not None
-
-
-def _put_into(controller, object_id, receptacle, rng, min_px):
-    """Pickup the object and put it in the receptacle. Containers must stay visible."""
-    event = controller.step(action=ACTION_PICKUP, objectId=object_id, forceAction=True)
-    _step_ok(event, ACTION_PICKUP)
-    event = controller.step(action=ACTION_PUT, objectId=receptacle["objectId"], forceAction=True)
-    _step_ok(event, ACTION_PUT)
-    moved = find_by_id(controller.last_event.metadata["objects"], object_id)
-    parents = (moved or {}).get("parentReceptacles") or []
-    if receptacle["objectId"] not in parents:
-        raise RoleError("object is not in the receptacle after PutObject")
-    if receptacle.get("objectType") in CONTAINERS and not _visible_in_receptacle(controller, rng, moved, min_px):
-        raise RoleError("object is not visible in its container")
-    return moved
-
-
-def _lights_off(conditions):
-    return any(cond.get("dim") == "context" and cond.get("value") == "off" for cond in conditions)
-
-
-def set_lights(controller, lights_off):
-    switches = [obj for obj in controller.last_event.metadata["objects"] if obj.get("objectType") == "LightSwitch"]
-    if lights_off:
-        if not switches:
-            raise RoleError("scene has no LightSwitch")
-        for obj in switches:
-            if obj.get("isToggled"):
-                event = controller.step(action="ToggleObjectOff", objectId=obj["objectId"], forceAction=True)
-                _step_ok(event, "ToggleObjectOff")
-    return lights_off
-
-
-def _candidate_pose(controller, rng, positions, obj, conditions, min_px):
-    spatial = next((cond for cond in conditions if cond["dim"] == "spatial"), None)
-
-    def accept(event):
-        if not visible_enough(event, obj["objectId"], min_px):
-            return False
-        if spatial and obj.get("objectId") == controller._mp5_target_id:
-            objects = event.metadata["objects"]
-            anchor = find_by_id(objects, obj["objectId"])
-            if anchor is None:
-                return False
-            ok = False
-            for ref in objects:
-                if ref.get("objectType") != spatial["ref_type"]:
-                    continue
-                if horizontal_distance(ref["position"], anchor["position"]) > float(spatial.get("max_dist", 0.6)):
-                    continue
-                if visible_enough(event, ref["objectId"], min_px):
-                    ok = True
-                    break
-            if not ok:
-                return False
-        return True
-
-    pose = search_pose(
-        controller, rng, positions, accept,
-        max_distance=1.0, anchor=obj["position"],
-    )
-    if pose is None:
-        raise RoleError(f"no visible pose within 1 m of {obj.get('objectId')}")
-    return pose
-
-
-def _start_pose(controller, rng, positions, target, candidate_ids, start_m):
-    def accept(event):
-        return not any(metadata_visible(event, object_id) for object_id in candidate_ids)
-
-    pose = search_pose(
-        controller, rng, positions, accept,
-        min_distance=start_m, anchor=target["position"],
-    )
-    if pose is None:
-        raise RoleError("no start pose hides every candidate")
-    return pose
-
-
-def spawn_kwargs(spec, objects, seed, need):
-    have = len([obj for obj in instances_of(objects, spec["target_type"]) if not shut_in_closed(obj, objects, spec["closed_containers"])])
-    if have > need:
-        extra = 0
-    else:
-        extra = need - have
-    duplicates = [{"objectType": spec["target_type"], "count": extra}] if extra else []
-    return {
-        "randomSeed": int(seed),
-        "numDuplicatesOfType": duplicates,
-        "excludedReceptacleTypes": list(spec["closed_containers"]),
-        "numPlacementAttempts": 5,
-    }
-
-
-def try_once(controller, spec, seed, rng, vocab):
-    controller.reset(scene=spec["scene"])
-    controller._mp5_target_type = spec["target_type"]
-    before = controller.last_event.metadata["objects"]
-    need = 1 + len(object_conditions(spec["conditions"]))
-    spawn = spawn_kwargs(spec, before, seed, need)
-    if spawn["numDuplicatesOfType"]:
-        event = controller.step(
-            action="InitialRandomSpawn",
-            randomSeed=spawn["randomSeed"],
-            forceVisible=False,
-            numPlacementAttempts=spawn["numPlacementAttempts"],
-            placeStationary=True,
-            numDuplicatesOfType=spawn["numDuplicatesOfType"],
-            excludedReceptacles=receptacle_ids(before, spec["closed_containers"]),
-        )
-        _step_ok(event, "InitialRandomSpawn")
-    objects = controller.last_event.metadata["objects"]
-    usable = [
-        obj for obj in instances_of(objects, spec["target_type"])
-        if not shut_in_closed(obj, objects, spec["closed_containers"])
+def write_summary(path, pairs_per_level, lines):
+    body = [
+        "# Task generation summary",
+        "",
+        f"Requested {pairs_per_level} pairs per level.",
+        "",
     ]
-    assigned = _assign(usable, spec["conditions"])
-    if assigned is None:
-        raise RoleError("instances cannot fill the target and distractors")
-    objects = controller.last_event.metadata["objects"]
-    fresh = []
-    for index, obj in assigned:
-        current = find_by_id(objects, obj["objectId"])
-        if current is None:
-            raise RoleError(f"lost {obj.get('objectId')} before placement")
-        fresh.append((index, current))
-    hosts = _layout_hosts(fresh, spec["conditions"], objects, spec["open_surfaces"])
-    min_px = int(vocab.get("min_bbox_px", 16))
-    for _index, obj in fresh:
-        _put_into(controller, obj["objectId"], hosts[obj["objectId"]], rng, min_px)
-    state = next((cond for cond in spec["conditions"] if cond["dim"] == "state"), None)
-    state_index = next((index for index, cond in object_conditions(spec["conditions"]) if cond["dim"] == "state"), None)
-    current_assigned = []
-    for index, obj in fresh:
-        current = find_by_id(controller.last_event.metadata["objects"], obj["objectId"])
-        if current is None:
-            raise RoleError(f"lost {obj.get('objectId')} after placement")
-        current_assigned.append((index, current))
-    actions = plan_state_actions(current_assigned, state, state_index, vocab)
-    if actions is None:
-        raise RoleError("cannot set the required object state")
-    for act in actions:
-        obj = next(item for item in controller.last_event.metadata["objects"] if item.get("name") == act["objectName"])
-        event = controller.step(action=act["action"], objectId=obj["objectId"], forceAction=True)
-        _step_ok(event, act["action"])
-    lights_off = set_lights(controller, _lights_off(spec["conditions"]))
-    labeled = check_roles(controller.last_event.metadata["objects"], {
-        **spec,
-        "task_id": spec.get("task_id", spec["target_type"]),
-    }, vocab)
-    poses = object_poses(controller.last_event)
-    objects = controller.last_event.metadata["objects"]
-    positions_reach = reachable_positions(controller)
-    if not positions_reach:
-        raise RoleError("no reachable positions")
-    min_px = int(vocab.get("min_bbox_px", 16))
-    controller._mp5_target_id = labeled["target_id"]
-    candidate_poses = {}
-    for object_id in [labeled["target_id"]] + [item["object_id"] for item in labeled["distractors"]]:
-        obj = find_by_id(objects, object_id)
-        candidate_poses[object_id] = _candidate_pose(controller, rng, positions_reach, obj, spec["conditions"], min_px)
-    target = find_by_id(controller.last_event.metadata["objects"], labeled["target_id"])
-    start = _start_pose(
-        controller, rng, positions_reach, target,
-        [labeled["target_id"]] + [item["object_id"] for item in labeled["distractors"]],
-        float(vocab.get("start_distance_m", 2.0)),
-    )
-    task = {
-        "schema": "v2",
-        "task_id": spec["task_id"],
-        "level": spec["level"],
-        "scene": spec["scene"],
-        "room": spec["room"],
-        "target_type": spec["target_type"],
-        "conditions": spec["conditions"],
-        "instruction": spec["instruction"],
-        "fixed_questions": spec["fixed_questions"],
-        "target_id": labeled["target_id"],
-        "distractors": labeled["distractors"],
-        "extras": labeled["extras"],
-        "setup": {
-            "object_poses": poses,
-            "state_actions": actions,
-            "lights_off": lights_off,
-            "spawn": spawn,
-        },
-        "start_pose": start,
-        "candidate_poses": candidate_poses,
-        "max_steps": spec["max_steps"],
-        "seed": int(seed),
-    }
-    check_roles(controller.last_event.metadata["objects"], task, vocab)
-    return task
-
-
-def _nearest_ref(obj, refs):
-    if not refs:
-        return 0.0
-    return min(horizontal_distance(obj["position"], ref["position"]) for ref in refs)
-
-
-def _pick_host(candidates, refs, want_far):
-    if not candidates:
-        return None
-    if not refs:
-        return candidates[0]
-    ranked = sorted(candidates, key=lambda obj: _nearest_ref(obj, refs), reverse=want_far)
-    return ranked[0]
-
-
-def _layout_hosts(assigned, conditions, objects, on_surfaces):
-    """Choose the receptacle each role is put into. Spatial distance follows that receptacle."""
-    wanted = dict(object_conditions(conditions))
-    support = next(((index, cond) for index, cond in wanted.items() if cond["dim"] == "support"), None)
-    spatial = next(((index, cond) for index, cond in wanted.items() if cond["dim"] == "spatial"), None)
-    refs = _objects_of_type(objects, spatial[1]["ref_type"]) if spatial else []
-    if spatial and not refs:
-        raise RoleError(f"no {spatial[1]['ref_type']} to stand next to")
-    hosts = {}
-    for index, obj in assigned:
-        want_far = bool(spatial and index == spatial[0])
-        if support and index != support[0]:
-            candidates = _objects_of_type(objects, support[1]["receptacle"])
-        else:
-            banned = support[1]["receptacle"] if support and support[1]["rel"] == "on" else None
-            kinds = [kind for kind in on_surfaces if kind != banned]
-            candidates = [item for item in objects if item.get("objectType") in kinds]
-        host = _pick_host(candidates, refs, want_far)
-        if host is None:
-            raise RoleError("no receptacle for placement")
-        hosts[obj["objectId"]] = host
-    return hosts
-
-
-def realize(controller, spec, rng, max_retries, vocab, feas):
-    last = ""
-    retries = 0
-    for _ in range(max_retries):
-        seed = rng.randrange(1, 2 ** 31 - 1)
-        try:
-            return try_once(controller, spec, seed, rng, vocab), retries, ""
-        except RoleError as exc:
-            retries += 1
-            last = str(exc)
-    return None, retries, last
-
-
-def write_summary(path, per_level, lines):
-    body = ["# Task generation summary", "", f"Requested {per_level} tasks per level.", ""]
     if lines:
         body.extend(lines)
     else:
         body.append("No quota moves.")
-    body.append("")
-    body.append(
-        "Per-dimension statistics use designed distractors only. "
-        "Extras are logged and are not counted per dimension."
-    )
-    body.append("")
+    body.extend([
+        "",
+        "Judge: a positive episode succeeds only when the agent stops at the target. "
+        "A negative episode succeeds only when the agent never stops. "
+        "Any stop in a negative episode is a false stop.",
+        "",
+    ])
     path.write_text("\n".join(body) + "\n")
 
 
-def generate(args, vocab, feas):
-    plan = assign_level_quotas(args.per_level, vocab, feas)
+def _apply_and_pose(controller, episode, vocab):
+    from load_task import load_task
+
+    load_task(controller, episode, vocab)
+    positions = reachable_positions(controller)
+    objects = controller.last_event.metadata["objects"]
+    target = find_by_id(objects, episode["target_id"])
+    if target is None:
+        raise RoleError("target is missing after setup")
+    spatial = next((cond for cond in episode["conditions"] if cond["dim"] == "spatial"), None)
+    limit = float(vocab.get("visibility_m", 1.0))
+    start_m = float(vocab.get("start_distance_m", 2.0))
+    candidate = None
+    start = None
+    for position in positions:
+        for yaw in (0, 90, 180, 270):
+            event = teleport(controller, position, yaw)
+            if not event.metadata.get("lastActionSuccess", False):
+                continue
+            fresh = event.metadata["objects"]
+            seen = find_by_id(fresh, target["objectId"])
+            if seen is None:
+                continue
+            dist = horizontal_distance(position, seen["position"])
+            if candidate is None and dist <= limit and seen.get("visible"):
+                if spatial is None or _live_ref_visible(event, fresh, seen, spatial):
+                    candidate = True
+            if start is None and dist >= start_m and not seen.get("visible"):
+                start = pose_record(position, yaw)
+        if candidate and start:
+            break
+    if not candidate or start is None:
+        raise RoleError("no viewpoint for the episode")
+    episode["start_pose"] = start
+    return episode
+
+
+def _live_ref_visible(event, objects, target, spatial):
+    max_dist = float(spatial.get("max_dist", NEAR_M))
+    refs = [ref for ref in objects if ref.get("objectType") == spatial["ref_type"]]
+    near = [
+        ref for ref in refs
+        if horizontal_distance(ref["position"], target["position"]) <= max_dist
+    ]
+    for ref in near or refs:
+        current = find_by_id(event.metadata["objects"], ref["objectId"])
+        if current and current.get("visible"):
+            return True
+    return False
+
+
+def generate(args, vocab, cache, controller):
+    plan = assign_level_quotas(args.pairs_per_level, vocab, cache)
     for line in plan["lines"]:
         print(line, flush=True)
-    quotas = plan["quotas"]
     rng = random.Random(args.seed)
-    controller = make_controller(platform=args.platform, width=args.width, height=args.height)
-    tasks = []
-    dropped = 0
-    drop_notes = Counter()
+    episodes = []
+    for level in (1, 2, 3, 4):
+        for room in ROOM_ORDER:
+            for index in range(plan["quotas"][level][room]):
+                pos, neg = _sample_ready(rng, level, room, vocab, cache, args, controller)
+                pair_id = f"L{level}-{room}-{index:02d}"
+                _stamp((pos, neg), pair_id, args.seed)
+                for episode in (pos, neg):
+                    episodes.append(episode)
+                    print(f"ok {episode['pair_id']} {episode['polarity']} {episode['instruction']}", flush=True)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        for level in (1, 2, 3, 4):
-            counts = {room: 0 for room in ROOM_ORDER}
-            for room in ROOM_ORDER:
-                while counts[room] < quotas[level][room]:
-                    spec = sample_spec(rng, level, room, vocab, feas)
-                    spec["task_id"] = f"L{level}-{room}-{counts[room]:02d}"
-                    task, used, last = realize(controller, spec, rng, args.max_retries, vocab, feas)
-                    if task is None:
-                        dropped += 1
-                        drop_notes[last or "unknown"] += 1
-                        print(f"drop {spec['task_id']} after {used} tries: {last}", flush=True)
-                        if dropped > args.max_drops:
-                            raise SystemExit(f"stopped after {dropped} dropped specs")
-                        continue
-                    tasks.append(task)
-                    counts[room] += 1
-                    print(f"ok {task['task_id']} {task['scene']} {task['instruction']}", flush=True)
-                    for item in task.get("extras") or []:
-                        indices = ",".join(str(index) for index in item["violates"])
-                        print(f"extra {task['task_id']} {item['object_id']} violates={indices}", flush=True)
-    finally:
-        controller.stop()
     with out.open("w") as handle:
-        for task in tasks:
-            handle.write(json.dumps(task) + "\n")
+        for episode in episodes:
+            handle.write(json.dumps(episode) + "\n")
     summary = out.with_name(out.stem + "_summary.md")
-    write_summary(summary, args.per_level, plan["lines"])
-    print(f"wrote {out} ({len(tasks)} tasks)", flush=True)
-    if len(tasks) != args.per_level * 4:
-        raise SystemExit(f"incomplete: {len(tasks)} tasks, wanted {args.per_level * 4}")
+    write_summary(summary, args.pairs_per_level, plan["lines"])
+    print(f"wrote {out} ({len(episodes)} episodes)", flush=True)
 
 
-def dry_run(args, vocab, feas):
+def _sample_ready(rng, level, room, vocab, cache, args, controller):
+    last = None
+    for _attempt in range(max(1, args.max_retries)):
+        pos, neg = sample_pair(rng, level, room, vocab, cache, args.seed)
+        try:
+            for episode in (pos, neg):
+                pose = episode.get("start_pose")
+                if controller is not None and isinstance(pose, dict) and pose.get("deferred"):
+                    _apply_and_pose(controller, episode, vocab)
+            return pos, neg
+        except RoleError as exc:
+            last = exc
+    raise RuntimeError(f"no viewpoint for L{level} {room}") from last
+
+
+def read_cache(controller, vocab):
+    cache = {}
+    for room in ROOM_ORDER:
+        for scene in vocab["rooms"][room]["scene_ids"]:
+            controller.reset(scene=scene)
+            cache[scene] = {"objects": list(controller.last_event.metadata["objects"])}
+    return cache
+
+
+def dry_run(args, vocab, cache):
     rng = random.Random(args.seed)
     for index in range(args.dry_run):
         level = (index % 4) + 1
         room = ROOM_ORDER[(index // 4) % 4]
-        spec = sample_spec(rng, level, room, vocab, feas)
-        print(json.dumps({
-            "level": spec["level"],
-            "room": spec["room"],
-            "target_type": spec["target_type"],
-            "conditions": spec["conditions"],
-            "instruction": spec["instruction"],
-            "fixed_questions": spec["fixed_questions"],
-        }))
-
-
-def verify(args, vocab):
-    from load_task import load_task
-
-    path = Path(args.verify)
-    tasks = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
-    if not tasks:
-        raise SystemExit(f"{path} has no tasks")
-    controller = make_controller(scene=tasks[0]["scene"], platform=args.platform, width=args.width, height=args.height)
-    try:
-        for index, task in enumerate(tasks, start=1):
-            load_task(controller, task, vocab)
-            print(f"ok {index}/{len(tasks)} {task['task_id']}", flush=True)
-    finally:
-        controller.stop()
+        pos, neg = sample_pair(rng, level, room, vocab, cache, args.seed)
+        _stamp((pos, neg), f"L{level}-{room}-d{index:02d}", args.seed)
+        for episode in (pos, neg):
+            print(json.dumps(episode))
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Generate or verify v2 AI2-THOR conditional search tasks.")
-    parser.add_argument("--per-level", type=int, default=20)
+    parser = argparse.ArgumentParser(description="Sample v3 pairs from native scene metadata.")
+    parser.add_argument("--pairs-per-level", type=int, default=10)
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--out", default="tasks_v2.jsonl")
+    parser.add_argument("--out", default="tasks_v3.jsonl")
     parser.add_argument("--vocab", default=str(Path(__file__).with_name("vocab.yaml")))
-    parser.add_argument("--feasibility", nargs="*", default=None,
-                        help="One or more feasibility files. Scenes are merged; a repeated scene is an error.")
-    parser.add_argument("--max-retries", type=int, default=30)
-    parser.add_argument("--max-drops", type=int, default=200)
-    parser.add_argument("--platform", default=None, help="AI2-THOR platform. Default: CloudRendering.")
+    parser.add_argument("--metadata", default="", help="JSON metadata. Dry-run uses the built-in fixture when omitted.")
+    parser.add_argument("--platform", default=None)
     parser.add_argument("--width", type=int, default=512)
     parser.add_argument("--height", type=int, default=512)
+    parser.add_argument("--max-retries", type=int, default=8)
     parser.add_argument("--dry-run", type=int, default=0, metavar="N",
-                        help="Print N sampled task specs and exit. Does not start AI2-THOR.")
-    parser.add_argument("--verify", default="", metavar="FILE",
-                        help="Restore every v2 task in FILE and re-check it.")
+                        help="Print N pairs (positive and negative) and exit.")
     return parser.parse_args()
 
 
@@ -827,15 +678,15 @@ def main():
     args = parse_args()
     vocab = load_named_vocab(args.vocab)
     if args.dry_run:
-        feas_paths = args.feasibility or [str(default_fixture())]
-        dry_run(args, vocab, load_feasibility(feas_paths))
+        path = args.metadata or str(default_fixture())
+        dry_run(args, vocab, load_metadata(path))
         return
-    if args.verify:
-        verify(args, vocab)
-        return
-    if not args.feasibility:
-        raise SystemExit("--feasibility is required")
-    generate(args, vocab, load_feasibility(args.feasibility))
+    controller = make_controller(platform=args.platform, width=args.width, height=args.height)
+    try:
+        cache = read_cache(controller, vocab)
+        generate(args, vocab, cache, controller)
+    finally:
+        controller.stop()
 
 
 if __name__ == "__main__":
