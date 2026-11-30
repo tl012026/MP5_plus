@@ -1,14 +1,12 @@
-"""Score saved episodes with a verifier. Does not start the simulator."""
+"""Score recorded episodes with a verifier. Does not start the simulator."""
 
 import argparse
 import json
 from collections import Counter
 from pathlib import Path
 
-from run_live import _print_summary, judge
+from run_live import judge
 from verifiers import VERIFIERS
-
-SPEC_KEYS = ("kinds", "req", "anchor", "type")
 
 
 def _read_jsonl(path):
@@ -21,92 +19,93 @@ def _read_jsonl(path):
     return rows
 
 
-def _questions_by_task(episodes_path):
-    path = Path(episodes_path).parent / "questions.jsonl"
-    found = {}
-    if not path.exists():
-        return found
-    for row in _read_jsonl(path):
-        meta = row.get("meta") or {}
-        task_id = meta.get("task")
-        if task_id and task_id not in found:
-            found[task_id] = meta
-    return found
-
-
-def task_spec(episode, metas):
-    meta = metas.get(episode.get("id"), {})
-    spec = {}
-    for key in SPEC_KEYS:
-        if key in episode:
-            spec[key] = episode[key]
-        else:
-            spec[key] = meta.get(key)
-    return spec
-
-
-def score_episode(episode, verifier, root, http, metas):
-    frames = episode.get("frames") or {}
-    if not isinstance(frames, dict) or not frames:
-        copied = dict(episode)
-        copied["verifier"] = verifier
-        copied["calls"] = []
-        return copied
-    spec = task_spec(episode, metas)
-    decide = VERIFIERS[verifier]
-    calls = []
-    outcome = "no_stop"
-    stopped_role = None
-    checked = 0
-    for role in episode["order"]:
-        if role not in frames:
-            continue
-        checked += 1
-        result = decide(episode, role, spec, root / frames[role], http)
-        calls.extend(result["calls"])
-        if result["accept"]:
-            outcome = "stop"
-            stopped_role = role
+def score_episode(episode, decide):
+    logs = []
+    stop_step = None
+    roles = None
+    for item in episode.get("steps") or []:
+        accepted, log = decide(episode, item)
+        log = dict(log)
+        log["step"] = item["step"]
+        logs.append(log)
+        if accepted:
+            stop_step = item["step"]
+            roles = item.get("roles")
             break
-    success, false_stop = judge(episode["variant"], outcome, stopped_role)
+    outcome, kind = judge(roles, episode.get("violates"), stop_step)
     scored = dict(episode)
     scored.update({
-        "verifier": verifier,
+        "stop_step": stop_step,
         "outcome": outcome,
-        "stopped_role": stopped_role,
-        "success": success,
-        "false_stop": false_stop,
-        "n_verifications": checked,
-        "calls": calls,
+        "kind": kind,
+        "log": logs,
     })
     return scored
 
 
-def score(episodes_path, verifier, out_path, http=None):
+def _decide(verifier, root, http):
+    fn = VERIFIERS[verifier]
+
+    def decide(episode, item):
+        result = fn(episode, root / item["frame"], http)
+        return result["accept"], result["log"]
+
+    return decide
+
+
+def _summary(rows):
+    cells = []
+    seen = set()
+    for row in rows:
+        key = (row.get("room"), row.get("level"))
+        if key not in seen:
+            seen.add(key)
+            cells.append(key)
+    for room, level in cells:
+        group = [row for row in rows if row.get("room") == room and row.get("level") == level]
+        count = len(group)
+        def rate(name):
+            if count == 0:
+                return 0.0
+            return sum(row["outcome"] == name for row in group) / count
+        calls = []
+        tokens = []
+        kinds = Counter()
+        for row in group:
+            n_calls = sum(len(frame.get("calls") or []) for frame in row.get("log") or [])
+            n_tokens = sum(frame.get("tokens") or 0 for frame in row.get("log") or [])
+            calls.append(n_calls)
+            tokens.append(n_tokens)
+            if row["outcome"] == "false_stop" and row.get("kind"):
+                kinds[row["kind"]] += 1
+        mean_calls = sum(calls) / count if count else 0.0
+        mean_tokens = sum(tokens) / count if count else 0.0
+        print(
+            f"room={room} level={level} n={count} success={rate('success'):.4f} "
+            f"false_stop={rate('false_stop'):.4f} stop_far={rate('stop_far'):.4f} "
+            f"stop_empty={rate('stop_empty'):.4f} no_stop={rate('no_stop'):.4f} "
+            f"mean_calls={mean_calls:.2f} mean_tokens={mean_tokens:.2f}",
+            flush=True,
+        )
+        for kind in sorted(kinds):
+            print(f"room={room} level={level} false_stop_{kind}={kinds[kind] / count:.4f}", flush=True)
+
+
+def score(episodes_path, verifier, out_path, http=None, decide=None):
     root = Path(episodes_path).resolve().parent
-    metas = _questions_by_task(episodes_path)
-    rows = [
-        score_episode(episode, verifier, root, http, metas)
-        for episode in _read_jsonl(episodes_path)
-    ]
+    choose = decide or _decide(verifier, root, http)
+    rows = [score_episode(episode, choose) for episode in _read_jsonl(episodes_path)]
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, "w") as handle:
         for row in rows:
             handle.write(json.dumps(row) + "\n")
-    fails = Counter()
-    for row in rows:
-        for call in row.get("calls") or []:
-            if call.get("parse_fail"):
-                fails["parse_fail"] += 1
-    levels = list(dict.fromkeys(row["level"] for row in rows))
-    summary = [{**row, "group": verifier} for row in rows]
-    _print_summary(summary, levels, [verifier], fails)
+    _summary(rows)
     return rows
 
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description="Score saved episodes without the simulator.")
+    parser = argparse.ArgumentParser(description="Score recorded episodes without the simulator.")
     parser.add_argument("--episodes", required=True)
     parser.add_argument("--verifier", required=True, choices=sorted(VERIFIERS))
     parser.add_argument("--out", required=True)
