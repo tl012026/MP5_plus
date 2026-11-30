@@ -1,12 +1,13 @@
 """Pure checks for the live runner. Does not import the simulator."""
 
+import json
 import math
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from run_live import judge, mark_seen, verification_order
+from run_live import FOV, SCAN_DEG, episode_diagnostics, judge, mark_seen, verification_order
 
 
 def _point(degrees, distance=1.0):
@@ -46,6 +47,22 @@ def test_judge_matrix():
                     assert success is (stopped and role == "target")
                 else:
                     assert success is (not stopped)
+
+
+def test_scan_covers_the_circle_inside_the_fov():
+    assert 360 % SCAN_DEG == 0
+    assert SCAN_DEG <= FOV
+
+
+def test_episode_line_has_diagnostics():
+    line = json.dumps({
+        "id": "L1_006",
+        **episode_diagnostics(80, 1.7, 1, {0}, [{}, {}]),
+    })
+    parsed = json.loads(line)
+    assert parsed["id"] == "L1_006"
+    for key in ("max_role_px", "min_role_dist", "n_goals", "seen_frac"):
+        assert key in parsed
 
 
 def test_verification_order_matches_the_seed():

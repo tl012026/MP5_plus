@@ -11,9 +11,9 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-SEE_RANGE = 3.0      # a reachable point counts as "seen" when inside the FOV and within this range
+SEE_RANGE = 1.5      # a reachable point counts as "seen" when inside the FOV and within this range
 STEP_M = 0.33        # forward step length in metres
-SCAN_DEG = 30        # rotation step for the 360 degree scan
+SCAN_DEG = 60        # rotation step for the 360 degree scan
 FOV = 60.0           # package camera; run() assigns mc.FOV
 START_M = 2.0
 TRIGGER_PX = 100     # an enabled role triggers approach when its instance mask covers this many pixels
@@ -133,7 +133,7 @@ def _pick_start(sim, reachable, task, seed):
     view = task["view"]["position"]
     candidates = [point for point in reachable if horiz(point, view) >= START_M]
     random.Random(int(seed)).shuffle(candidates)
-    role_ids = set(task["roles"].values())
+    roles = list(task["roles"])
     for point in candidates:
         for yaw in range(0, 360, SCAN_DEG):
             event = sim.step(
@@ -145,13 +145,9 @@ def _pick_start(sim, reachable, task, seed):
             )
             if not event.metadata.get("lastActionSuccess", False):
                 continue
-            seen = False
-            for obj in event.metadata["objects"]:
-                if obj.get("objectId") in role_ids and obj.get("visible"):
-                    seen = True
-                    break
-            if not seen:
-                return _plain_pose(point, yaw)
+            if _visible_roles(event, task["roles"], roles):
+                continue
+            return _plain_pose(point, yaw)
     return None
 
 
@@ -178,6 +174,15 @@ def _save_frames(mc, task, order, frame, frame_dir, variant):
     return frames
 
 
+def episode_diagnostics(max_role_px, min_role_dist, n_goals, seen, reach):
+    return {
+        "max_role_px": max_role_px,
+        "min_role_dist": min_role_dist,
+        "n_goals": n_goals,
+        "seen_frac": (len(seen) / len(reach)) if reach else 0.0,
+    }
+
+
 def _gt_at_view(group, frame, task, order):
     checked = 0
     for role in order:
@@ -198,12 +203,31 @@ def run_episode(sim, mc, reachable, task, start, order, variant, group, frame_di
     steps = 0
     stop_reason = None
     approaching = False
+    max_role_px = 0
+    min_role_dist = None
+    n_goals = 0
+
+    def observe(event):
+        nonlocal max_role_px, min_role_dist
+        masks = getattr(event, "instance_masks", None) or {}
+        positions = {obj["objectId"]: obj.get("position") for obj in event.metadata.get("objects", [])}
+        ax, az, _yaw = agent_pose(event)
+        for role in enabled:
+            oid = task["roles"][role]
+            max_role_px = max(max_role_px, _mask_pixels(masks.get(oid)))
+            pos = positions.get(oid)
+            if not pos:
+                continue
+            dist = horiz({"x": ax, "z": az}, pos)
+            if min_role_dist is None or dist < min_role_dist:
+                min_role_dist = dist
 
     def role_visible(event):
         return bool(_visible_roles(event, task["roles"], enabled))
 
     def check(event):
         nonlocal steps, stop_reason
+        observe(event)
         steps += 1
         if not approaching and role_visible(event):
             stop_reason = "seen"
@@ -253,6 +277,7 @@ def run_episode(sim, mc, reachable, task, start, order, variant, group, frame_di
                 break
             x, z, _ = agent_pose(ev)
             goal = min(frontier, key=lambda i: math.hypot(reach[i]["x"] - x, reach[i]["z"] - z))
+            n_goals += 1
             corners = shortest_corners(c, ev, reach[goal])
             if not corners:
                 seen.add(goal)
@@ -280,6 +305,7 @@ def run_episode(sim, mc, reachable, task, start, order, variant, group, frame_di
         else:
             ev = c.step(action="Teleport", **task["view"])
             mark_seen(seen, reach, ev)
+            observe(ev)
             steps += 1
             steps_to_view = steps
             frames = _save_frames(mc, task, enabled, ev.frame, frame_dir, variant)
@@ -306,6 +332,7 @@ def run_episode(sim, mc, reachable, task, start, order, variant, group, frame_di
         "question": question,
         "truth": truth,
         "start_pose": start,
+        **episode_diagnostics(max_role_px, min_role_dist, n_goals, seen, reach),
     }
 
 
@@ -424,7 +451,7 @@ def parse_args(argv=None):
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--groups", nargs="+", required=True)
-    parser.add_argument("--max-steps", type=int, default=250)
+    parser.add_argument("--max-steps", type=int, default=600)
     return parser.parse_args(argv)
 
 
