@@ -288,6 +288,49 @@ def run_episode(sim, mc, reachable, task, start, order, variant, group, frame_di
             if scan():
                 break
 
+    def approach_view():
+        """Walk the ported corner steps to the saved view. The first failure stops the walk."""
+        nonlocal ev
+        view = task["view"]["position"]
+        corners = shortest_corners(c, ev, view)
+        if not corners:
+            return "empty_corners"
+        x, z, _yaw = agent_pose(ev)
+        baseline = math.hypot(view["x"] - x, view["z"] - z)
+        stall = 0
+        for cp in corners[1:]:
+            ev = turn_to(c, ev, cp["x"], cp["z"])
+            mark_seen(seen, reach, ev)
+            if check(ev):
+                return "timeout"
+            x, z, _yaw = agent_pose(ev)
+            d = math.hypot(cp["x"] - x, cp["z"] - z)
+            while d > 0.05:
+                step("MoveAhead", moveMagnitude=min(STEP_M, d))
+                if not ev.metadata.get("lastActionSuccess", False):
+                    return "move_failed"
+                if stop_reason == "timeout":
+                    return "timeout"
+                x, z, _yaw = agent_pose(ev)
+                d = math.hypot(cp["x"] - x, cp["z"] - z)
+                now = math.hypot(view["x"] - x, view["z"] - z)
+                stall += 1
+                if baseline - now > 0.05:
+                    baseline = now
+                    stall = 0
+                elif stall >= 10:
+                    return "no_progress"
+        return None
+
+    def arrive(event):
+        nonlocal ev, steps, steps_to_view, outcome, stopped_role, n_verifications, frames
+        ev = event
+        mark_seen(seen, reach, ev)
+        observe(ev)
+        steps_to_view = steps
+        frames = _save_frames(mc, task, enabled, ev.frame, frame_dir, variant)
+        outcome, stopped_role, n_verifications = _gt_at_view(group, ev.frame, task, enabled)
+
     question = _f2_question(mc, task)
     truth = {role: role == "target" for role in enabled}
     outcome = stop_reason
@@ -295,21 +338,25 @@ def run_episode(sim, mc, reachable, task, start, order, variant, group, frame_di
     frames = {}
     steps_to_view = None
     n_verifications = 0
+    approach_teleport = False
+    approach_fail_reason = None
     if stop_reason == "seen":
         approaching = True
-        corners = shortest_corners(c, ev, task["view"]["position"])
-        if corners:
-            walk_corners(corners)
-        if stop_reason == "timeout" or steps >= max_steps:
+        fail = approach_view()
+        if fail in ("move_failed", "empty_corners", "no_progress"):
+            x, z, _yaw = agent_pose(ev)
+            view = task["view"]["position"]
+            remaining = math.hypot(view["x"] - x, view["z"] - z)
+            steps += math.ceil(remaining / STEP_M)
+            approach_teleport = True
+            approach_fail_reason = fail
+            arrive(c.step(action="Teleport", **task["view"]))
+        elif fail == "timeout" or stop_reason == "timeout" or steps >= max_steps:
             outcome = "timeout"
         else:
             ev = c.step(action="Teleport", **task["view"])
-            mark_seen(seen, reach, ev)
-            observe(ev)
             steps += 1
-            steps_to_view = steps
-            frames = _save_frames(mc, task, enabled, ev.frame, frame_dir, variant)
-            outcome, stopped_role, n_verifications = _gt_at_view(group, ev.frame, task, enabled)
+            arrive(ev)
     success, false_stop = judge(variant, outcome, stopped_role)
     return {
         "id": task["id"],
@@ -332,6 +379,8 @@ def run_episode(sim, mc, reachable, task, start, order, variant, group, frame_di
         "question": question,
         "truth": truth,
         "start_pose": start,
+        "approach_teleport": approach_teleport,
+        "approach_fail_reason": approach_fail_reason,
         **episode_diagnostics(max_role_px, min_role_dist, n_goals, seen, reach),
     }
 
@@ -360,6 +409,9 @@ def _print_summary(records, levels, groups, fails):
                     flush=True,
                 )
     print("failures:", dict(fails), flush=True)
+    for level in levels:
+        count = sum(1 for row in records if row["level"] == level and row.get("approach_teleport"))
+        print(f"level={level} approach_teleport={count}", flush=True)
 
 
 def run(args):
