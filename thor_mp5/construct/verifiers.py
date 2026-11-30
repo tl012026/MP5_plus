@@ -20,17 +20,14 @@ _PROMPTS = Path(__file__).resolve().parents[1] / "prompts"
 
 def fixed_prompt(episode):
     phrases = phrase_parts(episode.get("kinds") or [], episode.get("req") or {}, episode.get("anchor"))
-    lines = [
-        "Answer each condition about this image with yes or no, one line per condition, "
-        "in the form '<number>: yes' or '<number>: no'.",
-        f"1. There is a {type_word(episode['type'])} in the image.",
-    ]
+    lines = [f"1. There is a {type_word(episode['type'])} in the image."]
     number = 2
     for phrase in phrases:
         lines.append(f"{number}. It {phrase}.")
         number += 1
     lines.append(f"{number}. It is within about 1.5 meters of you.")
-    return "\n".join(lines), number
+    text = _prompt("fixed_checklist_system.txt").format(checklist="\n".join(lines))
+    return text.strip(), number
 
 
 def parse_checklist(raw, n_items):
@@ -196,8 +193,8 @@ def verify_active(episode, frame, http=None):
         messages = [
             {"role": "system", "content": system},
             {"role": "user", "content": query.format(
-                task_information=episode.get("task_text") or "",
-                current_environment_information=current,
+                task_text=episode.get("task_text") or "",
+                qa_history=current,
             )},
         ]
         call = _timed(caller, messages, ACTIVE_MAX_TOKENS)
