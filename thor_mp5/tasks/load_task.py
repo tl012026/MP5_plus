@@ -23,10 +23,10 @@ START_DISTANCE_M = 2.0
 VISIBILITY_M = 1.0
 YAWS = (0, 90, 180, 270)
 
-ACTION_PLACE = "PlaceObjectAtPoint"
-ACTION_PHYSICS = "AdvancePhysicsStep"
+ACTION_PICKUP = "PickupObject"
+ACTION_PUT = "PutObject"
 
-DIM_ORDER = ("state", "support", "attribute", "spatial", "context")
+DIM_ORDER = ("state", "support", "spatial", "context")
 
 
 class RoleError(RuntimeError):
@@ -108,10 +108,6 @@ def horizontal_distance(a, b):
     return (dx * dx + dz * dz) ** 0.5
 
 
-def material_key(obj):
-    return tuple(sorted(obj.get("salientMaterials") or []))
-
-
 def spatial_target_ok(distance, max_dist=NEAR_M):
     return distance is not None and float(distance) <= float(max_dist)
 
@@ -138,7 +134,14 @@ def nearest_ref_distance(obj, objects, ref_type):
     return min(dists)
 
 
+def reject_attribute(conditions):
+    for cond in conditions or []:
+        if isinstance(cond, dict) and cond.get("dim") == "attribute":
+            raise RoleError("attribute conditions are not supported")
+
+
 def object_conditions(conditions):
+    reject_attribute(conditions)
     return [(index, cond) for index, cond in enumerate(conditions) if cond.get("dim") != "context"]
 
 
@@ -173,7 +176,7 @@ def condition_holds(obj, objects, cond):
     if dim == "support":
         return _support_holds(obj, objects, cond)
     if dim == "attribute":
-        return cond["value"] in (obj.get("salientMaterials") or [])
+        raise RoleError("attribute conditions are not supported")
     if dim == "spatial":
         dist = nearest_ref_distance(obj, objects, cond["ref_type"])
         return spatial_target_ok(dist, cond.get("max_dist", NEAR_M))
@@ -188,7 +191,7 @@ def violation_ok(obj, objects, cond, on_surfaces, far=FAR_M):
     if dim == "support":
         return _support_violation_ok(obj, objects, cond, on_surfaces)
     if dim == "attribute":
-        return cond["value"] not in (obj.get("salientMaterials") or [])
+        raise RoleError("attribute conditions are not supported")
     if dim == "spatial":
         dists = ref_distances(obj, objects, cond["ref_type"])
         return bool(dists) and all(spatial_distractor_ok(dist, far) for dist in dists)
@@ -216,6 +219,7 @@ def check_roles(objects, task, vocab=None):
     _require_v2(task)
     vocab = vocab or load_vocab()
     conditions = task["conditions"]
+    reject_attribute(conditions)
     target_type = task["target_type"]
     room = task["room"]
     on_surfaces = on_surfaces_for(room, vocab)
@@ -462,6 +466,7 @@ def load_task(controller, task, vocab=None):
     """
     _require_v2(task)
     vocab = vocab or load_vocab()
+    reject_attribute(task.get("conditions"))
     reset_scene(controller, task["scene"])
     setup = task["setup"]
     spawn = setup.get("spawn")

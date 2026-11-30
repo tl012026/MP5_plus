@@ -1,5 +1,6 @@
 """Offline checks for v2 sampling, spatial bounds, distractors, and wording."""
 
+import json
 import random
 import sys
 from pathlib import Path
@@ -16,6 +17,7 @@ from generate_tasks import (  # noqa: E402
     assign_level_quotas,
     load_feasibility,
     load_named_vocab,
+    room_can_fill,
     phrase,
     render_instruction,
     render_questions,
@@ -25,11 +27,9 @@ from generate_tasks import (  # noqa: E402
 from load_task import (  # noqa: E402
     RoleError,
     check_roles,
-    condition_holds,
     spatial_ambiguous,
     spatial_distractor_ok,
     spatial_target_ok,
-    violation_ok,
 )
 
 VOCAB = load_named_vocab(ROOT / "vocab.yaml")
@@ -40,8 +40,13 @@ def test_level_sampler_obeys_the_table():
     for seed in range(1000):
         for level in (1, 2, 3, 4):
             room = ROOM_ORDER[seed % 4]
+            if not room_can_fill(level, room, VOCAB, FEAS):
+                with pytest.raises(RuntimeError):
+                    sample_spec(random.Random(seed + level * 10007), level, room, VOCAB, FEAS)
+                continue
             spec = sample_spec(random.Random(seed + level * 10007), level, room, VOCAB, FEAS)
             assert spec_obeys_level(spec), spec
+            assert all(cond["dim"] != "attribute" for cond in spec["conditions"])
             assert spec["instruction"] == render_instruction(spec["target_type"], spec["conditions"])
             assert spec["fixed_questions"] == render_questions(spec["target_type"], spec["conditions"])
             assert len(spec["fixed_questions"]) == len(spec["conditions"])
@@ -149,17 +154,15 @@ def test_templates():
     conditions = [
         {"dim": "state", "type": "Laptop", "field": "isOpen", "value": True},
         {"dim": "support", "rel": "on", "receptacle": "Desk"},
-        {"dim": "attribute", "field": "salientMaterials", "value": "Metal"},
         {"dim": "spatial", "rel": "next_to", "ref_type": "DeskLamp", "max_dist": 0.6},
         {"dim": "context", "field": "lights", "value": "off"},
     ]
-    assert render_instruction("Laptop", conditions, VOCAB) == (
-        "Find the metal laptop that is open on the desk next to the desk lamp, with the lights off."
+    assert render_instruction("Laptop", conditions) == (
+        "Find the laptop that is open on the desk next to the desk lamp, with the lights off."
     )
     assert render_questions("Laptop", conditions) == [
         "Is the laptop open?",
         "Is the laptop on a desk?",
-        "Is the laptop made of metal?",
         "Is the laptop next to a desk lamp?",
         "Are the lights in the room off?",
     ]
@@ -168,13 +171,16 @@ def test_templates():
     assert render_questions("CellPhone", phone) == ["Is the cell phone turned on?"]
 
 
-def test_spatial_refs_are_not_receptacles_and_attributes_stay_allowed():
+def test_spatial_refs_are_not_receptacles():
     banned = set(VOCAB["containers"])
     for room in VOCAB["rooms"].values():
         banned.update(room["open_surfaces"])
-    allowed = [row["name"] for row in VOCAB["materials"]]
     for seed in range(1000):
-        spec = sample_spec(random.Random(seed), (seed % 4) + 1, ROOM_ORDER[seed % 4], VOCAB, FEAS)
+        level = (seed % 4) + 1
+        room = ROOM_ORDER[seed % 4]
+        if not room_can_fill(level, room, VOCAB, FEAS):
+            continue
+        spec = sample_spec(random.Random(seed), level, room, VOCAB, FEAS)
         support = next((cond["receptacle"] for cond in spec["conditions"] if cond["dim"] == "support"), None)
         for cond in spec["conditions"]:
             if cond["dim"] == "spatial":
@@ -184,20 +190,18 @@ def test_spatial_refs_are_not_receptacles_and_attributes_stay_allowed():
                 assert ref != support
                 present = ((FEAS.get("spatial") or {}).get(spec["scene"]) or {}).get(spec["target_type"]) or []
                 assert ref in present
-            if cond["dim"] == "attribute":
-                assert cond["value"] in allowed
-                assert isinstance(cond["value"], str)
+            assert cond["dim"] != "attribute"
 
 
-def test_attribute_membership():
-    cond = {"dim": "attribute", "field": "salientMaterials", "value": "Metal"}
-    target = {"salientMaterials": ["Metal", "Plastic"]}
-    plain = {"salientMaterials": ["Plastic"]}
-    both = {"salientMaterials": ["Metal", "Glass"]}
-    assert condition_holds(target, [], cond)
-    assert violation_ok(plain, [], cond, [])
-    assert not violation_ok(both, [], cond, [])
-    assert condition_holds(both, [], cond)
+def test_attribute_condition_is_rejected():
+    task = _task()
+    task["conditions"] = [{"dim": "attribute", "value": "Metal"}] + task["conditions"]
+    try:
+        check_roles(_world(), task, VOCAB)
+    except RoleError as exc:
+        assert "attribute" in str(exc)
+    else:
+        raise AssertionError("an attribute condition must be rejected")
 
 
 def test_same_seed_is_deterministic():
@@ -225,9 +229,7 @@ def test_same_seed_is_deterministic():
 
 
 def test_infeasible_bathroom_l4_quota_moves_round_robin():
-    feas = copy.deepcopy(FEAS)
-    feas["attribute"]["FloorPlan401"] = {}
-    plan = assign_level_quotas(20, VOCAB, feas)
+    plan = assign_level_quotas(20, VOCAB, FEAS)
     assert plan["gifts"][4]["bathroom"] == ["kitchen", "living", "bedroom", "kitchen"]
     assert sum(plan["quotas"][4].values()) == 20
     assert plan["quotas"][4]["bathroom"] == 0
@@ -237,11 +239,21 @@ def test_infeasible_bathroom_l4_quota_moves_round_robin():
     assert "QUOTA level=4 from=bathroom moved=4 to=kitchen:2,living:1,bedroom:1" in plan["lines"]
 
 
-def test_no_feasible_room_for_l4_raises():
+def test_no_feasible_room_when_spatial_is_missing():
     feas = copy.deepcopy(FEAS)
     feas["spatial"] = {}
-    with pytest.raises(SystemExit, match="level 4"):
+    with pytest.raises(SystemExit, match="level 3"):
         assign_level_quotas(20, VOCAB, feas)
+
+
+def test_duplicate_feasibility_scene_is_an_error(tmp_path):
+    body = {"containment": {"FloorPlan1": {}}, "spatial": {}, "scenes_done": ["FloorPlan1"]}
+    first = tmp_path / "a.json"
+    second = tmp_path / "b.json"
+    first.write_text(json.dumps(body))
+    second.write_text(json.dumps(body))
+    with pytest.raises(SystemExit, match="duplicate scene"):
+        load_feasibility([first, second])
 
 
 def test_v1_record_is_rejected():
@@ -281,7 +293,6 @@ def _laptop(object_id, x, z, parent, is_open):
         "isSliced": False,
         "isDirty": False,
         "isToggled": False,
-        "salientMaterials": ["Metal"],
     }
 
 
