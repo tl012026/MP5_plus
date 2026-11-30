@@ -1,5 +1,6 @@
 """Pure checks for task text, room config, and the shared judge. No simulator."""
 
+import math
 import sys
 from pathlib import Path
 
@@ -15,7 +16,7 @@ from build_general import (
     support_kind_available,
     task_text_for,
 )
-from run_live import judge
+from run_live import FOV, SEE_RANGE, dropped_record, judge, mark_seen
 
 
 def _obj(name, **flags):
@@ -101,3 +102,76 @@ def test_judge_branches_and_boundaries():
     )
     assert judge({"target": {"px": 0, "dist": None}}, violates, 3) == ("stop_empty", None)
     assert judge(None, violates, None) == ("no_stop", None)
+
+
+def _event(x, z, yaw):
+    class Event:
+        metadata = {"agent": {"position": {"x": x, "y": 0.0, "z": z}, "rotation": {"y": yaw}}}
+    return Event()
+
+
+def _point(distance, degrees):
+    radians = math.radians(degrees)
+    return {"x": distance * math.sin(radians), "z": distance * math.cos(radians)}
+
+
+def test_mark_seen_uses_short_range_and_fov():
+    assert SEE_RANGE == 0.75
+    assert FOV == 60
+    agent = _event(0.0, 0.0, 0.0)
+    cases = (
+        ((0.7, 20), True),
+        ((0.8, 0), False),
+        ((0.7, 40), False),
+        ((0.2, 180), True),
+    )
+    for (distance, degrees), expect in cases:
+        seen = set()
+        mark_seen(seen, [_point(distance, degrees)], agent)
+        assert (0 in seen) is expect
+
+
+def test_dropped_line_keeps_steps_without_frame_paths():
+    episode = {
+        "id": "L1_001_FloorPlan1",
+        "room": "kitchen",
+        "scene": "FloorPlan1",
+        "level": 1,
+        "kinds": [],
+        "req": {},
+        "anchor": None,
+        "type": "Mug",
+        "roles": {"target": "Mug|1"},
+        "violates": {},
+        "instruction": "Find the mug.",
+        "task_text": "Find the mug. It must be within about 1.5 meters of you.",
+        "start_pose": {"position": {"x": 0, "y": 0, "z": 0}},
+        "steps": [{
+            "step": 1,
+            "frame": "frames/L1_001_FloorPlan1/0001.jpg",
+            "agent_pos": {"x": 1.0, "y": 0.9, "z": 2.0},
+            "agent_yaw": 30.0,
+            "roles": {"target": {"px": 120, "dist": 1.8}},
+        }],
+        "end_reason": "explored",
+        "n_goals": 8,
+        "seen_frac": 1.0,
+        "gt": {"stop_step": 1, "outcome": "success"},
+    }
+    row = dropped_record(episode)
+    assert "frame" not in row["steps"][0]
+    assert "frames/" not in json_text(row)
+    assert row["steps"] == [{
+        "step": 1,
+        "agent_pos": {"x": 1.0, "y": 0.9, "z": 2.0},
+        "agent_yaw": 30.0,
+        "roles": {"target": {"px": 120, "dist": 1.8}},
+    }]
+    assert row["end_reason"] == "explored"
+    assert row["n_goals"] == 8
+    assert row["seen_frac"] == 1.0
+
+
+def json_text(row):
+    import json
+    return json.dumps(row)

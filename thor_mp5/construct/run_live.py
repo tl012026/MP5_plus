@@ -11,7 +11,7 @@ from pathlib import Path
 
 import build_general as bg
 
-SEE_RANGE = 1.5
+SEE_RANGE = 0.75
 STEP_M = 0.33
 SCAN_DEG = 60
 FOV = 60.0
@@ -175,7 +175,12 @@ def explore(sim, task, reachable, start, frame_dir, max_steps):
     ev = c.step(action="Teleport", **start)
     seen = set()
     rows = []
+    n_goals = 0
     frame_dir.mkdir(parents=True, exist_ok=True)
+
+    def finish(reason):
+        seen_frac = (len(seen) / len(reach)) if reach else 0.0
+        return rows, reason, n_goals, seen_frac
 
     def record(event):
         number = len(rows) + 1
@@ -198,13 +203,14 @@ def explore(sim, task, reachable, start, frame_dir, max_steps):
 
     mark_seen(seen, reach, ev)
     if record(ev) or scan():
-        return rows, "max_steps"
+        return finish("max_steps")
     while True:
         frontier = [i for i in range(len(reach)) if i not in seen]
         if not frontier:
-            return rows, "explored"
+            return finish("explored")
         x, z, _yaw = agent_pose(ev)
         goal = min(frontier, key=lambda i: math.hypot(reach[i]["x"] - x, reach[i]["z"] - z))
+        n_goals += 1
         corners = shortest_corners(c, ev, reach[goal])
         if not corners:
             seen.add(goal)
@@ -215,22 +221,22 @@ def explore(sim, task, reachable, start, frame_dir, max_steps):
             if ev is not before:
                 mark_seen(seen, reach, ev)
                 if record(ev):
-                    return rows, "max_steps"
+                    return finish("max_steps")
             x, z, _yaw = agent_pose(ev)
             distance = math.hypot(cp["x"] - x, cp["z"] - z)
             while distance > 0.05:
                 if step("MoveAhead", moveMagnitude=min(STEP_M, distance)):
-                    return rows, "max_steps"
+                    return finish("max_steps")
                 if not ev.metadata["lastActionSuccess"]:
                     break
                 x, z, _yaw = agent_pose(ev)
                 distance = math.hypot(cp["x"] - x, cp["z"] - z)
         seen.add(goal)
         if scan():
-            return rows, "max_steps"
+            return finish("max_steps")
 
 
-def _episode(task, start, steps, end_reason, gt):
+def _episode(task, start, steps, end_reason, gt, n_goals, seen_frac):
     return {
         "id": task["id"],
         "room": task["room"],
@@ -247,8 +253,38 @@ def _episode(task, start, steps, end_reason, gt):
         "start_pose": start,
         "steps": steps,
         "end_reason": end_reason,
+        "n_goals": n_goals,
+        "seen_frac": seen_frac,
         "gt": gt,
     }
+
+
+def dropped_record(episode):
+    """Same fields as a kept episode, without frame paths."""
+    row = dict(episode)
+    row["gt"] = None
+    row["reason"] = "no_gt_stop"
+    row["steps"] = [
+        {key: value for key, value in step.items() if key != "frame"}
+        for step in episode.get("steps") or []
+    ]
+    return row
+
+
+def target_dist_stats(steps):
+    in_view = []
+    every = []
+    n_view = 0
+    for item in steps:
+        info = ((item.get("roles") or {}).get("target") or {})
+        dist = info.get("dist")
+        if dist is not None:
+            every.append(float(dist))
+        if (info.get("px") or 0) >= IN_VIEW_PX:
+            n_view += 1
+            if dist is not None:
+                in_view.append(float(dist))
+    return n_view, (min(in_view) if in_view else None), (min(every) if every else None)
 
 
 def _write_jsonl(path, rows):
@@ -285,6 +321,7 @@ def run(args):
                 made = dropped = 0
                 attempts = 0
                 stops = []
+                drop_notes = []
                 fails = Counter()
                 cap = int(args.per_room_level) * 15
                 while made < int(args.per_room_level) and attempts < cap:
@@ -305,25 +342,24 @@ def run(args):
                             continue
                         task["id"] = f"L{level}_{attempts:03d}_{scene}"
                         frame_dir = out / "frames" / task["id"]
-                        steps, end_reason = explore(sim, task, reachable, start, frame_dir, int(args.max_steps))
+                        steps, end_reason, n_goals, seen_frac = explore(
+                            sim, task, reachable, start, frame_dir, int(args.max_steps),
+                        )
                         stop = gt_stop_step(steps)
                         if stop is None:
                             dropped += 1
-                            _append_jsonl(out / "dropped.jsonl", {
-                                "id": task["id"],
-                                "room": room,
-                                "scene": scene,
-                                "level": level,
-                                "type": task["type"],
-                                "kinds": task["kinds"],
-                                "end_reason": end_reason,
-                                "reason": "no_gt_stop",
-                            })
+                            episode = _episode(task, start, steps, end_reason, None, n_goals, seen_frac)
+                            _append_jsonl(out / "dropped.jsonl", dropped_record(episode))
+                            n_view, min_view, min_all = target_dist_stats(steps)
+                            drop_notes.append((task["id"], end_reason, n_view, min_view, min_all))
                             shutil.rmtree(frame_dir, ignore_errors=True)
                             print(f"DROP {room} L{level} {task['id']} no_gt_stop", flush=True)
                             continue
                         outcome, _kind = judge(steps[stop - 1]["roles"], task["violates"], stop)
-                        episode = _episode(task, start, steps, end_reason, {"stop_step": stop, "outcome": outcome})
+                        episode = _episode(
+                            task, start, steps, end_reason,
+                            {"stop_step": stop, "outcome": outcome}, n_goals, seen_frac,
+                        )
                         episodes.append(episode)
                         made += 1
                         stops.append(stop)
@@ -339,6 +375,15 @@ def run(args):
                     f"mean_stop={mean:.2f} failures={dict(fails)}",
                     flush=True,
                 )
+                for task_id, end_reason, n_view, min_view, min_all in drop_notes:
+                    view_dist = "none" if min_view is None else f"{min_view:.3f}"
+                    all_dist = "none" if min_all is None else f"{min_all:.3f}"
+                    print(
+                        f"room={room} level={level} id={task_id} end_reason={end_reason} "
+                        f"target_px100={n_view} min_target_dist_px100={view_dist} "
+                        f"min_target_dist={all_dist}",
+                        flush=True,
+                    )
                 if made < int(args.per_room_level):
                     print(f"room={room} level={level} shortfall={int(args.per_room_level) - made}", flush=True)
     finally:
@@ -352,7 +397,7 @@ def parse_args(argv=None):
     parser.add_argument("--per-room-level", type=int, required=True)
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--out", required=True)
-    parser.add_argument("--max-steps", type=int, default=600)
+    parser.add_argument("--max-steps", type=int, default=1500)
     return parser.parse_args(argv)
 
 
