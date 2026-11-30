@@ -118,10 +118,8 @@ def answers_confirm(answers):
 
 
 def distance_confirmed(text):
-    """Confirmed only by an unhedged estimate that is clearly below 1.5 m."""
+    """Rule (8) alone: a numeric estimate strictly below 1.5 m. 'about' does not block it."""
     import re
-    if is_hedged(text):
-        return False
     numbers = [float(value) for value in re.findall(r"(\d+(?:\.\d+)?)\s*(?:meters|meter|m)\b", (text or "").lower())]
     return bool(numbers) and all(value < 1.5 for value in numbers)
 
@@ -163,7 +161,10 @@ def history_allows_stop(observations):
         return False
     index = 0
     while index < len(pairs):
-        answer = pairs[index][1]
+        question, answer = pairs[index]
+        if _is_distance_question(question):
+            index += 1
+            continue
         if is_hedged(answer) or is_negative(answer):
             if index + 1 >= len(pairs) or is_hedged(pairs[index + 1][1]) or is_negative(pairs[index + 1][1]):
                 return False

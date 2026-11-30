@@ -380,6 +380,29 @@ def test_distance_estimates():
     assert distance_confirmed("1.8 m") is False
 
 
+def test_approximate_distance_uses_the_number():
+    contrast = (
+        "Is the object you described definitely a bowl, and not another object "
+        "of similar shape such as a pot, pan, cup, plate or vase?"
+    )
+    near = _scripted_active([
+        (1, "Is the bowl closest to you empty or filled?", "It is empty."),
+        (1, "How far is the bowl closest to you from the camera, in meters?", "about 1.0 meters"),
+        (1, contrast, "Yes."),
+        (2, "", ""),
+    ])
+    far = _scripted_active([
+        (1, "Is the bowl closest to you empty or filled?", "It is empty."),
+        (1, "How far is the bowl closest to you from the camera, in meters?", "about 1.5 meters"),
+        (1, contrast, "Yes."),
+        (2, "", ""),
+    ])
+    assert distance_confirmed("about 1.0 meters") is True
+    assert near["accept"] is True
+    assert distance_confirmed("about 1.5 meters") is False
+    assert far["accept"] is False
+
+
 def test_extra_body_is_sent_only_when_given():
     from types import SimpleNamespace
 
