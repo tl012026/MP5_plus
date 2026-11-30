@@ -104,7 +104,7 @@ def _starts(text, label):
 
 
 def answers_confirm(answers):
-    """Rule (7): a leading Uncertain needs one re-ask. A second Uncertain or No does not confirm."""
+    """A leading Yes confirms, including when the sentence also says appears."""
     if not answers:
         return False
     if not _starts(answers[0], "uncertain"):

@@ -393,8 +393,11 @@ def test_uncertain_twice_is_not_confirmed():
 
 def test_distance_estimates():
     assert distance_confirmed("1.0 m") is True
+    assert distance_confirmed("about 1.2 meters") is True
     assert distance_confirmed("about 1.5 meters") is False
+    assert distance_confirmed("about 1.6 meters") is False
     assert distance_confirmed("1.8 m") is False
+    assert answers_confirm(["Yes. It appears empty."]) is True
 
 
 def test_approximate_distance_uses_the_number():
