@@ -101,6 +101,50 @@ def test_active_status_and_round_cap():
     assert len(questioner) == ACTIVE_ROUNDS == 5
 
 
+def test_two_state_questions_then_distance_is_accepted():
+    episode = _episode()
+    episode["task_text"] = (
+        "Find the bowl that is clean and is empty. "
+        "It must be within about 1.5 meters of you."
+    )
+    script = [
+        (1, "state", "Is the bowl closest to you clean or dirty?"),
+        (1, "state", "Is the bowl closest to you empty or filled?"),
+        (1, "distance", "How far is the bowl closest to you from the camera, in meters?"),
+        (2, "", ""),
+    ]
+    asked = []
+    cursor = {"n": 0}
+
+    def exchange(messages, max_tokens):
+        content = messages[-1]["content"]
+        if isinstance(content, str):
+            assert "Find the bowl that is clean and is empty." in content
+            status, kind, question = script[cursor["n"]]
+            cursor["n"] += 1
+            if status == 1:
+                asked.append((kind, question))
+            return {
+                "raw": json.dumps({
+                    "thoughts": "checking",
+                    "status": status,
+                    "query": {"type": kind, "question": question},
+                }),
+                "prompt_tokens": 1,
+                "completion_tokens": 1,
+            }
+        return {"raw": "The bowl closest to you matches.", "prompt_tokens": 1, "completion_tokens": 1}
+
+    result = verify_active(episode, Path("frames/a.jpg"), exchange)
+    assert asked == [
+        ("state", "Is the bowl closest to you clean or dirty?"),
+        ("state", "Is the bowl closest to you empty or filled?"),
+        ("distance", "How far is the bowl closest to you from the camera, in meters?"),
+    ]
+    assert result["accept"] is True
+    assert result["log"]["decision"] == "stop"
+
+
 def test_retry_on_429_then_success_is_not_retried():
     from types import SimpleNamespace
     import verifiers

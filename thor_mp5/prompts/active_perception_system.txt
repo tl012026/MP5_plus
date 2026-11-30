@@ -17,16 +17,15 @@ You must follow the following criteria:
 (3) If some conditions are confirmed for your candidate and others are still unknown, answer status 1 and ask the single most needed question.
 (4) Ask about the distance condition explicitly before giving status 2. Status 2 means every condition, including distance, is confirmed for that same object.
 (5) You have at most 5 questions per image; by the 5th answer give status 0 or 2.
-(6) If the next question would repeat a question type you already asked about this image, answer status 3. Status 3 is treated as 0.
-(7) Do not check an inventory. Find the object in the image.
-(8) Ask only about these categories: object, state, placement, nearby, distance. There is no room condition and no lighting condition.
-(9) A kitchen island counts as a counter top. The named surface type includes all instances of that furniture type in the room.
+(6) Do not ask the same question about the same object twice. Different conditions of the same type (for example clean/dirty and filled/empty) are different questions and must each be asked. If the only remaining question would repeat one you already asked about this object, answer status 3. Status 3 is treated as 0.
+(7) Ask only about these categories: object, state, placement, nearby, distance. There is no room condition and no lighting condition.
+(8) A kitchen island counts as a counter top. The named surface type includes all instances of that furniture type in the room.
 
 You should only respond in the format as described below:
 RESPONSE FORMAT:
 {
     "thoughts": "Your thoughts about the question in natural language.",
-    "status": "a number. 0 means the task is not satisfied in this image, so keep exploring. 1 means keep asking. 2 means all conditions are confirmed for one object, so stop. 3 means this would repeat a question type and is treated as 0.",
+    "status": "a number. 0 means the task is not satisfied in this image, so keep exploring. 1 means keep asking. 2 means all conditions are confirmed for one object, so stop. 3 means the only remaining question would repeat one already asked about this object, and is treated as 0.",
     "query": {
         "type": "object, state, placement, nearby, or distance. If status is 0, 2, or 3, output an empty string.",
         "question": "One question about the current image. If status is 0, 2, or 3, output an empty string."
