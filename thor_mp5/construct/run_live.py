@@ -176,11 +176,12 @@ def explore(sim, task, reachable, start, frame_dir, max_steps):
     seen = set()
     rows = []
     n_goals = 0
+    no_progress_moves = 0
     frame_dir.mkdir(parents=True, exist_ok=True)
 
     def finish(reason):
         seen_frac = (len(seen) / len(reach)) if reach else 0.0
-        return rows, reason, n_goals, seen_frac
+        return rows, reason, n_goals, seen_frac, no_progress_moves
 
     def record(event):
         number = len(rows) + 1
@@ -215,6 +216,7 @@ def explore(sim, task, reachable, start, frame_dir, max_steps):
         if not corners:
             seen.add(goal)
             continue
+        abandon = False
         for cp in corners[1:]:
             before = ev
             ev = turn_to(c, ev, cp["x"], cp["z"])
@@ -225,18 +227,28 @@ def explore(sim, task, reachable, start, frame_dir, max_steps):
             x, z, _yaw = agent_pose(ev)
             distance = math.hypot(cp["x"] - x, cp["z"] - z)
             while distance > 0.05:
-                if step("MoveAhead", moveMagnitude=min(STEP_M, distance)):
+                origin_x, origin_z = x, z
+                hit_budget = step("MoveAhead", moveMagnitude=min(STEP_M, distance))
+                x, z, _yaw = agent_pose(ev)
+                if math.hypot(x - origin_x, z - origin_z) < 0.05:
+                    no_progress_moves += 1
+                    if hit_budget:
+                        return finish("max_steps")
+                    abandon = True
+                    break
+                if hit_budget:
                     return finish("max_steps")
                 if not ev.metadata["lastActionSuccess"]:
                     break
-                x, z, _yaw = agent_pose(ev)
                 distance = math.hypot(cp["x"] - x, cp["z"] - z)
+            if abandon:
+                break
         seen.add(goal)
         if scan():
             return finish("max_steps")
 
 
-def _episode(task, start, steps, end_reason, gt, n_goals, seen_frac):
+def _episode(task, start, steps, end_reason, gt, n_goals, seen_frac, no_progress_moves):
     return {
         "id": task["id"],
         "room": task["room"],
@@ -255,6 +267,7 @@ def _episode(task, start, steps, end_reason, gt, n_goals, seen_frac):
         "end_reason": end_reason,
         "n_goals": n_goals,
         "seen_frac": seen_frac,
+        "no_progress_moves": no_progress_moves,
         "gt": gt,
     }
 
@@ -342,13 +355,16 @@ def run(args):
                             continue
                         task["id"] = f"L{level}_{attempts:03d}_{scene}"
                         frame_dir = out / "frames" / task["id"]
-                        steps, end_reason, n_goals, seen_frac = explore(
+                        steps, end_reason, n_goals, seen_frac, no_progress_moves = explore(
                             sim, task, reachable, start, frame_dir, int(args.max_steps),
                         )
                         stop = gt_stop_step(steps)
                         if stop is None:
                             dropped += 1
-                            episode = _episode(task, start, steps, end_reason, None, n_goals, seen_frac)
+                            episode = _episode(
+                                task, start, steps, end_reason, None,
+                                n_goals, seen_frac, no_progress_moves,
+                            )
                             _append_jsonl(out / "dropped.jsonl", dropped_record(episode))
                             n_view, min_view, min_all = target_dist_stats(steps)
                             drop_notes.append((task["id"], end_reason, n_view, min_view, min_all))
@@ -358,7 +374,8 @@ def run(args):
                         outcome, _kind = judge(steps[stop - 1]["roles"], task["violates"], stop)
                         episode = _episode(
                             task, start, steps, end_reason,
-                            {"stop_step": stop, "outcome": outcome}, n_goals, seen_frac,
+                            {"stop_step": stop, "outcome": outcome},
+                            n_goals, seen_frac, no_progress_moves,
                         )
                         episodes.append(episode)
                         made += 1

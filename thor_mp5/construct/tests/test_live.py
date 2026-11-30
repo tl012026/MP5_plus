@@ -156,6 +156,7 @@ def test_dropped_line_keeps_steps_without_frame_paths():
         "end_reason": "explored",
         "n_goals": 8,
         "seen_frac": 1.0,
+        "no_progress_moves": 2,
         "gt": {"stop_step": 1, "outcome": "success"},
     }
     row = dropped_record(episode)
@@ -170,6 +171,66 @@ def test_dropped_line_keeps_steps_without_frame_paths():
     assert row["end_reason"] == "explored"
     assert row["n_goals"] == 8
     assert row["seen_frac"] == 1.0
+    assert row["no_progress_moves"] == 2
+
+
+def test_move_without_progress_marks_the_goal_seen(tmp_path, monkeypatch):
+    import numpy
+    import run_live
+
+    goal = {"x": 0.0, "y": 0.9, "z": 2.0}
+    monkeypatch.setattr(
+        run_live, "shortest_corners",
+        lambda c, ev, target: [{"x": 0.0, "y": 0.9, "z": 0.0}, goal],
+    )
+
+    class Controller:
+        def __init__(self):
+            self.moves = 0
+            self.pos = {"x": 0.0, "y": 0.9, "z": 0.0}
+            self.yaw = 0.0
+
+        def step(self, action=None, **kw):
+            if action == "Teleport":
+                self.pos = {axis: float(kw["position"][axis]) for axis in "xyz"}
+                self.yaw = float(kw["rotation"]["y"])
+            elif action == "RotateRight":
+                self.yaw = (self.yaw + float(kw["degrees"])) % 360.0
+            elif action == "RotateLeft":
+                self.yaw = (self.yaw - float(kw["degrees"])) % 360.0
+            elif action == "MoveAhead":
+                self.moves += 1
+            frame = numpy.zeros((2, 2, 3), dtype="uint8")
+            event = type("Event", (), {})()
+            event.frame = frame
+            event.instance_masks = {}
+            event.metadata = {
+                "lastActionSuccess": True,
+                "agent": {
+                    "position": dict(self.pos),
+                    "rotation": {"y": self.yaw},
+                },
+                "objects": [],
+            }
+            return event
+
+    controller = Controller()
+    sim = type("Sim", (), {"c": controller})()
+    task = {"id": "t", "roles": {"target": "Mug|1"}}
+    start = {
+        "position": {"x": 0.0, "y": 0.9, "z": 0.0},
+        "rotation": {"x": 0.0, "y": 0.0, "z": 0.0},
+        "horizon": 30,
+        "standing": True,
+    }
+    _rows, reason, n_goals, seen_frac, no_progress = run_live.explore(
+        sim, task, [goal], start, tmp_path, 50,
+    )
+    assert controller.moves == 1
+    assert reason == "explored"
+    assert n_goals == 1
+    assert seen_frac == 1.0
+    assert no_progress == 1
 
 
 def json_text(row):
