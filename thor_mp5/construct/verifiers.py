@@ -9,7 +9,9 @@ from pathlib import Path
 from build_general import phrase_parts, type_word
 
 # MP5's activate_perception loop is `while True` and has no round cap.
-ACTIVE_ROUNDS = 5
+# The questioner prompt allows at most 7 questions on one image.
+ACTIVE_ROUNDS = 7
+_HEDGES = ("appears", "seems", "looks like", "about", "approximately", "probably", "likely", "might")
 _PROMPTS = Path(__file__).resolve().parents[1] / "prompts"
 
 
@@ -89,10 +91,86 @@ def wire_messages(messages):
 
 def dashscope_client():
     from openai import OpenAI
-    return OpenAI(
-        api_key=os.environ["DASHSCOPE_API_KEY"],
-        base_url=os.environ["DASHSCOPE_BASE_URL"],
-    )
+    key = os.environ.get("VLM_API_KEY") or os.environ.get("DASHSCOPE_API_KEY")
+    base_url = os.environ.get("VLM_BASE_URL") or os.environ.get("DASHSCOPE_BASE_URL")
+    return OpenAI(api_key=key, base_url=base_url)
+
+
+def is_hedged(text):
+    low = (text or "").lower()
+    return any(term in low for term in _HEDGES)
+
+
+def is_negative(text):
+    import re
+    return bool(re.search(r"\b(no|not|isn't|isnt|aren't|arent|doesn't|doesnt|cannot|can't)\b", (text or "").lower()))
+
+
+def answers_confirm(answers):
+    """A hedge or a negative does not confirm. One re-ask may still confirm."""
+    if not answers:
+        return False
+    if not is_hedged(answers[0]) and not is_negative(answers[0]):
+        return True
+    if len(answers) < 2:
+        return False
+    return not is_hedged(answers[1]) and not is_negative(answers[1])
+
+
+def distance_confirmed(text):
+    """Confirmed only by an unhedged estimate that is clearly below 1.5 m."""
+    import re
+    if is_hedged(text):
+        return False
+    numbers = [float(value) for value in re.findall(r"(\d+(?:\.\d+)?)\s*(?:meters|meter|m)\b", (text or "").lower())]
+    return bool(numbers) and all(value < 1.5 for value in numbers)
+
+
+def _pairs(observations):
+    pairs = []
+    for block in observations or []:
+        question, _, answer = block.partition("\n")
+        if question.startswith("Q: "):
+            question = question[3:]
+        if answer.startswith("A: "):
+            answer = answer[3:]
+        pairs.append((question.strip(), answer.strip()))
+    return pairs
+
+
+def _is_distance_question(question):
+    low = question.lower()
+    return "how far" in low or "meter" in low or "distance" in low
+
+
+def _is_contrastive(question):
+    low = question.lower()
+    return "definitely" in low and ("similar shape" in low or "not another" in low)
+
+
+def _clear_yes(answer):
+    import re
+    if is_hedged(answer) or is_negative(answer):
+        return False
+    return bool(re.search(r"\byes\b", (answer or "").lower()))
+
+
+def history_allows_stop(observations):
+    pairs = _pairs(observations)
+    if not any(_is_distance_question(question) and distance_confirmed(answer) for question, answer in pairs):
+        return False
+    if not any(_is_contrastive(question) and _clear_yes(answer) for question, answer in pairs):
+        return False
+    index = 0
+    while index < len(pairs):
+        answer = pairs[index][1]
+        if is_hedged(answer) or is_negative(answer):
+            if index + 1 >= len(pairs) or is_hedged(pairs[index + 1][1]) or is_negative(pairs[index + 1][1]):
+                return False
+            index += 2
+        else:
+            index += 1
+    return True
 
 
 def _status_code(exc):
@@ -117,21 +195,23 @@ def _usage_value(usage, name):
     return getattr(usage, name, None)
 
 
-def complete(client, model, messages, role, sleep=time.sleep):
+def complete(client, model, messages, role, sleep=time.sleep, extra_body=None):
     """One chat call. Retry 429 and 5xx; a successful response is returned immediately."""
     payload = wire_messages(messages)
     delay = 2.0
     last = None
     for attempt in range(8):
         started = time.perf_counter()
+        kwargs = {
+            "model": model,
+            "messages": payload,
+            "temperature": 0,
+            "stream": False,
+        }
+        if extra_body is not None:
+            kwargs["extra_body"] = extra_body
         try:
-            response = client.chat.completions.create(
-                model=model,
-                messages=payload,
-                temperature=0,
-                stream=False,
-                extra_body={"enable_thinking": False},
-            )
+            response = client.chat.completions.create(**kwargs)
         except Exception as exc:
             if not _retryable(_status_code(exc)):
                 raise
@@ -161,12 +241,12 @@ def complete(client, model, messages, role, sleep=time.sleep):
     }
 
 
-def _caller(http, client, model, role):
+def _caller(http, client, model, role, extra_body=None):
     if http is not None:
         return http
 
     def call(messages, _max_tokens):
-        return complete(client or dashscope_client(), model, messages, role)
+        return complete(client or dashscope_client(), model, messages, role, extra_body=extra_body)
 
     return call
 
@@ -199,13 +279,13 @@ def _token_total(calls):
     return total
 
 
-def verify_fixed(episode, frame, http=None, client=None, model=None):
+def verify_fixed(episode, frame, http=None, client=None, model=None, extra_body=None, step=None):
     prompt, n_items = fixed_prompt(episode)
     messages = [{"role": "user", "content": [
         {"type": "image_path", "path": str(frame)},
         {"type": "text", "text": prompt},
     ]}]
-    call = _timed(_caller(http, client, model, "fixed"), messages, "fixed")
+    call = _timed(_caller(http, client, model, "fixed", extra_body), messages, "fixed")
     accept, items, parse_fail = parse_checklist(call["raw"], n_items)
     call["parsed"] = "stop" if accept else "continue"
     call["items"] = items
@@ -224,12 +304,32 @@ def verify_fixed(episode, frame, http=None, client=None, model=None):
     }
 
 
-def verify_active(episode, frame, http=None, client=None, model=None):
+def verify_gt(episode, frame, http=None, client=None, model=None, extra_body=None, step=None):
+    """Accept when this step's target is in view and within 1.5 m. No API."""
+    from run_live import CLOSE_M, IN_VIEW_PX
+    info = ((step or {}).get("roles") or {}).get("target") or {}
+    dist = info.get("dist")
+    accept = (info.get("px") or 0) >= IN_VIEW_PX and dist is not None and float(dist) <= CLOSE_M
+    return {
+        "accept": accept,
+        "log": {
+            "calls": [],
+            "tokens": 0,
+            "latency": 0.0,
+            "raw": "",
+            "rounds": 0,
+            "decision": "stop" if accept else "continue",
+            "parse_fail": False,
+        },
+    }
+
+
+def verify_active(episode, frame, http=None, client=None, model=None, extra_body=None, step=None):
     system = _prompt("active_perception_system.txt")
     query = _prompt("active_perception_query.txt")
     answerer = _prompt("gpt-vision-active_perception_system.txt")
-    ask = _caller(http, client, model, "questioner")
-    answer = _caller(http, client, model, "answerer")
+    ask = _caller(http, client, model, "questioner", extra_body)
+    answer = _caller(http, client, model, "answerer", extra_body)
     observations = []
     calls = []
     accept = False
@@ -254,7 +354,7 @@ def verify_active(episode, frame, http=None, client=None, model=None):
             parse_fail = True
             break
         if status == 2:
-            accept = True
+            accept = history_allows_stop(observations)
             break
         if status in (0, 3):
             break
@@ -285,4 +385,4 @@ def verify_active(episode, frame, http=None, client=None, model=None):
     }
 
 
-VERIFIERS = {"fixed": verify_fixed, "active": verify_active}
+VERIFIERS = {"fixed": verify_fixed, "active": verify_active, "gt": verify_gt}

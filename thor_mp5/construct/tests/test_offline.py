@@ -7,7 +7,16 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from infer_offline import score
-from verifiers import ACTIVE_ROUNDS, parse_checklist, verify_active, verify_fixed
+from verifiers import (
+    ACTIVE_ROUNDS,
+    answers_confirm,
+    complete,
+    distance_confirmed,
+    parse_checklist,
+    verify_active,
+    verify_fixed,
+    verify_gt,
+)
 
 
 def _episode():
@@ -45,19 +54,26 @@ def _status(status, question="Is it dirty?"):
 
 
 def test_first_accepted_step_wins(tmp_path):
+    episode = _episode()
+    episode["steps"].append({
+        "step": 4, "frame": "frames/d.jpg",
+        "roles": {"target": {"px": 0, "dist": 4.0}, "d_dirty": {"px": 100, "dist": 0.4}},
+    })
     src = tmp_path / "episodes.jsonl"
-    src.write_text(json.dumps(_episode()) + "\n")
+    src.write_text(json.dumps(episode) + "\n")
     seen = []
 
     def decide(episode, item):
         seen.append(item["step"])
-        accepted = item["step"] == 2
+        accepted = item["step"] in (2, 4)
         return accepted, {"calls": [{"raw": "mock"}], "tokens": 1, "latency": 0.0, "raw": "mock",
                           "decision": "stop" if accepted else "continue", "parse_fail": False}
 
     row = score(src, "fixed", tmp_path / "out.jsonl", decide=decide)[0]
-    assert seen == [1, 2]
-    assert row["stop_step"] == 2
+    assert seen == [1, 2, 3, 4]
+    assert row["first_accept_step"] == 2
+    assert row["unconfirmed_accepts"] == 0
+    assert row["stop_step"] == 4
     assert row["outcome"] == "false_stop"
     assert row["kind"] == "dirty"
 
@@ -86,7 +102,7 @@ def test_fixed_parsing():
 def test_active_status_and_round_cap():
     episode = _episode()
     image = Path("frames/a.jpg")
-    assert verify_active(episode, image, _http(_status(2)))["accept"] is True
+    assert verify_active(episode, image, _http(_status(2)))["accept"] is False
     assert verify_active(episode, image, _http(_status(0)))["accept"] is False
 
     questioner = []
@@ -98,7 +114,7 @@ def test_active_status_and_round_cap():
 
     exhausted = verify_active(episode, image, always_partial)
     assert exhausted["accept"] is False
-    assert len(questioner) == ACTIVE_ROUNDS == 5
+    assert len(questioner) == ACTIVE_ROUNDS == 7
 
 
 def test_two_state_questions_then_distance_is_accepted():
@@ -107,11 +123,16 @@ def test_two_state_questions_then_distance_is_accepted():
         "Find the bowl that is clean and is empty. "
         "It must be within about 1.5 meters of you."
     )
+    contrast = (
+        "Is the object you described definitely a bowl, and not another object "
+        "of similar shape such as a pot, pan, cup, plate or vase?"
+    )
     script = [
-        (1, "state", "Is the bowl closest to you clean or dirty?"),
-        (1, "state", "Is the bowl closest to you empty or filled?"),
-        (1, "distance", "How far is the bowl closest to you from the camera, in meters?"),
-        (2, "", ""),
+        (1, "state", "Is the bowl closest to you clean or dirty?", "It is clean."),
+        (1, "state", "Is the bowl closest to you empty or filled?", "It is empty."),
+        (1, "distance", "How far is the bowl closest to you from the camera, in meters?", "1.0 m"),
+        (1, "object", contrast, "Yes."),
+        (2, "", "", ""),
     ]
     asked = []
     cursor = {"n": 0}
@@ -120,7 +141,7 @@ def test_two_state_questions_then_distance_is_accepted():
         content = messages[-1]["content"]
         if isinstance(content, str):
             assert "Find the bowl that is clean and is empty." in content
-            status, kind, question = script[cursor["n"]]
+            status, kind, question, _answer = script[cursor["n"]]
             cursor["n"] += 1
             if status == 1:
                 asked.append((kind, question))
@@ -133,13 +154,15 @@ def test_two_state_questions_then_distance_is_accepted():
                 "prompt_tokens": 1,
                 "completion_tokens": 1,
             }
-        return {"raw": "The bowl closest to you matches.", "prompt_tokens": 1, "completion_tokens": 1}
+        answer = script[cursor["n"] - 1][3]
+        return {"raw": answer, "prompt_tokens": 1, "completion_tokens": 1}
 
     result = verify_active(episode, Path("frames/a.jpg"), exchange)
     assert asked == [
         ("state", "Is the bowl closest to you clean or dirty?"),
         ("state", "Is the bowl closest to you empty or filled?"),
         ("distance", "How far is the bowl closest to you from the camera, in meters?"),
+        ("object", contrast),
     ]
     assert result["accept"] is True
     assert result["log"]["decision"] == "stop"
@@ -216,7 +239,7 @@ def test_image_is_sent_as_jpeg_base64(tmp_path):
     assert base64.b64decode(url.split(",", 1)[1]) == image.read_bytes()
     assert seen["temperature"] == 0
     assert seen["stream"] is False
-    assert seen["extra_body"] == {"enable_thinking": False}
+    assert "extra_body" not in seen
     assert seen["model"] == "qwen3-vl-plus"
 
 
@@ -250,8 +273,133 @@ def test_max_frames_cap_is_not_judged(tmp_path):
     assert capped["frames_sent"] == 1
     assert len(capped["log"]) == 1
     judged = score(
-        src, "fixed", tmp_path / "judged.jsonl", max_frames=1,
-        decide=lambda episode, item: _blank(True),
+        src, "fixed", tmp_path / "judged.jsonl", max_frames=3,
+        decide=lambda episode, item: _blank(item["step"] in (1, 3)),
     )[0]
     assert judged["outcome"] == "success"
-    assert judged["stop_step"] == 1
+    assert judged["first_accept_step"] == 1
+    assert judged["stop_step"] == 3
+
+
+def _frames(n):
+    episode = _episode()
+    episode["steps"] = [
+        {"step": i, "frame": f"frames/{i}.jpg", "roles": {"target": {"px": 0, "dist": 3.0}}}
+        for i in range(1, n + 1)
+    ]
+    return episode
+
+
+def _accepting(steps):
+    def decide(episode, item):
+        accepted = item["step"] in steps
+        return accepted, {
+            "calls": [], "tokens": 0, "latency": 0.0, "raw": "", "rounds": 0,
+            "decision": "stop" if accepted else "continue", "parse_fail": False,
+        }
+    return decide
+
+
+def test_confirmation_window(tmp_path):
+    src = tmp_path / "episodes.jsonl"
+    src.write_text(json.dumps(_frames(8)) + "\n")
+    confirmed = score(src, "fixed", tmp_path / "a.jsonl", decide=_accepting({1, 3}))[0]
+    assert confirmed["first_accept_step"] == 1
+    assert confirmed["unconfirmed_accepts"] == 0
+    assert confirmed["stop_step"] == 3
+
+    lone = score(src, "fixed", tmp_path / "b.jsonl", decide=_accepting({1}))[0]
+    assert lone["first_accept_step"] == 1
+    assert lone["unconfirmed_accepts"] == 1
+    assert lone["stop_step"] is None
+    assert lone["outcome"] == "no_stop"
+
+    renewed = score(src, "fixed", tmp_path / "c.jsonl", decide=_accepting({1, 5}))[0]
+    assert renewed["first_accept_step"] == 1
+    assert renewed["unconfirmed_accepts"] == 2
+    assert renewed["stop_step"] is None
+
+
+def test_gt_verifier_on_step_records():
+    episode = _episode()
+    assert verify_gt(episode, "frame.jpg", step={"roles": {"target": {"px": 100, "dist": 1.5}}})["accept"] is True
+    assert verify_gt(episode, "frame.jpg", step={"roles": {"target": {"px": 100, "dist": 1.51}}})["accept"] is False
+    assert verify_gt(episode, "frame.jpg", step={"roles": {"target": {"px": 99, "dist": 1.0}}})["accept"] is False
+
+
+def _scripted_active(turns):
+    """turns are (status, question, answer). A final status 2 has an empty question."""
+    episode = _episode()
+    episode["task_text"] = "Find the bowl that is clean and is empty. It must be within about 1.5 meters of you."
+    cursor = {"n": 0}
+
+    def exchange(messages, max_tokens):
+        if isinstance(messages[-1]["content"], str):
+            status, question, _answer = turns[cursor["n"]]
+            cursor["n"] += 1
+            return {
+                "raw": json.dumps({
+                    "thoughts": "checking", "status": status,
+                    "query": {"type": "state", "question": question},
+                }),
+                "prompt_tokens": 1, "completion_tokens": 1,
+            }
+        return {"raw": turns[cursor["n"] - 1][2], "prompt_tokens": 1, "completion_tokens": 1}
+
+    return verify_active(episode, Path("frames/a.jpg"), exchange)
+
+
+def test_hedged_answer_needs_a_clear_reask():
+    assert answers_confirm(["it appears empty", "it is empty"]) is True
+    assert answers_confirm(["it appears empty", "it appears empty"]) is False
+    contrast = (
+        "Is the object you described definitely a bowl, and not another object "
+        "of similar shape such as a pot, pan, cup, plate or vase?"
+    )
+    confirmed = _scripted_active([
+        (1, "Is the bowl closest to you empty or filled?", "it appears empty"),
+        (1, "Is the bowl closest to you empty, or does it contain liquid?", "it is empty"),
+        (1, "How far is the bowl closest to you from the camera, in meters?", "1.0 m"),
+        (1, contrast, "Yes."),
+        (2, "", ""),
+    ])
+    assert confirmed["accept"] is True
+    rejected = _scripted_active([
+        (1, "Is the bowl closest to you empty or filled?", "it appears empty"),
+        (1, "Is the bowl closest to you empty, or does it contain liquid?", "it appears empty"),
+        (1, "How far is the bowl closest to you from the camera, in meters?", "1.0 m"),
+        (1, contrast, "Yes."),
+        (2, "", ""),
+    ])
+    assert rejected["accept"] is False
+
+
+def test_distance_estimates():
+    assert distance_confirmed("1.0 m") is True
+    assert distance_confirmed("about 1.5 meters") is False
+    assert distance_confirmed("1.8 m") is False
+
+
+def test_extra_body_is_sent_only_when_given():
+    from types import SimpleNamespace
+
+    seen = []
+
+    class Completions:
+        def create(self, **kwargs):
+            seen.append(kwargs)
+            message = SimpleNamespace(content="ok")
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=message)],
+                usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1),
+            )
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+    messages = [{"role": "user", "content": "hello"}]
+    complete(client, "qwen3-vl-plus", messages, "fixed", sleep=lambda _delay: None)
+    assert "extra_body" not in seen[0]
+    complete(
+        client, "qwen3-vl-plus", messages, "fixed", sleep=lambda _delay: None,
+        extra_body={"enable_thinking": False},
+    )
+    assert seen[1]["extra_body"] == {"enable_thinking": False}

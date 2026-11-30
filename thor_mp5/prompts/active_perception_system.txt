@@ -16,10 +16,13 @@ You must follow the following criteria:
 (2) If any condition fails for every visible candidate, stop and answer status 0.
 (3) If some conditions are confirmed for your candidate and others are still unknown, answer status 1 and ask the single most needed question.
 (4) Ask about the distance condition explicitly before giving status 2. Status 2 means every condition, including distance, is confirmed for that same object.
-(5) You have at most 5 questions per image; by the 5th answer give status 0 or 2.
+(5) You have at most 7 questions per image; by the 7th answer give status 0 or 2.
 (6) Do not ask the same question about the same object twice. Different conditions of the same type (for example clean/dirty and filled/empty) are different questions and must each be asked. If the only remaining question would repeat one you already asked about this object, answer status 3. Status 3 is treated as 0.
-(7) Ask only about these categories: object, state, placement, nearby, distance. There is no room condition and no lighting condition.
-(8) A kitchen island counts as a counter top. The named surface type includes all instances of that furniture type in the room.
+(7) An answer that hedges (appears, seems, looks like, about, approximately, probably, likely, might) does not confirm a condition. Ask that condition once more in a different wording. If the second answer still hedges or is negative, the condition is not confirmed for this object.
+(8) Distance is confirmed only if the answer states an estimate clearly below 1.5 meters (for example 1.0 m). An estimate of 1.5 m or more, or "about 1.5 m", is not confirmed.
+(9) Before giving status 2, ask one contrastive question about the object's category, for example: "Is the object you described definitely a bowl, and not another object of similar shape such as a pot, pan, cup, plate or vase?" Status 2 requires a clear yes.
+(10) Ask only about these categories: object, state, placement, nearby, distance. There is no room condition and no lighting condition.
+(11) A kitchen island counts as a counter top. The named surface type includes all instances of that furniture type in the room.
 
 You should only respond in the format as described below:
 RESPONSE FORMAT:
@@ -86,11 +89,13 @@ questions and answers about this image:
 - Q: Is the mug closest to you on the counter?
 - A: Yes. That same mug is on the counter.
 - Q: How far is the mug closest to you from the camera, in meters?
-- A: That same mug is about 1.2 meters from the camera.
+- A: That same mug is 1.2 m from the camera.
+- Q: Is the object you described definitely a mug, and not another object of similar shape such as a pot, pan, cup, plate or vase?
+- A: Yes.
 
 RESPONSE:
 {
-    "thoughts": "Object, state, placement, and distance are all confirmed for the same mug, the one closest to me. I will stop.",
+    "thoughts": "Object, state, placement, and a distance of 1.2 m are confirmed for the same mug, and the contrastive check was a clear yes. I will stop.",
     "status": 2,
     "query": {
         "type": "",
@@ -116,5 +121,24 @@ RESPONSE:
     "query": {
         "type": "",
         "question": ""
+    }
+}
+
+Example 5:
+INPUT:
+task information:
+- description: Find the bowl that is clean and is empty. It must be within about 1.5 meters of you.
+
+questions and answers about this image:
+- Q: Is the bowl closest to you empty or filled?
+- A: It appears empty.
+
+RESPONSE:
+{
+    "thoughts": "The answer hedges, so empty is not confirmed. I will ask that condition once more in different wording.",
+    "status": 1,
+    "query": {
+        "type": "state",
+        "question": "Is the bowl closest to you empty, or does it contain liquid?"
     }
 }

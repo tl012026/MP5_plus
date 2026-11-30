@@ -21,6 +21,9 @@ def _read_jsonl(path):
     return rows
 
 
+CONFIRM_AFTER = 3
+
+
 def score_episode(episode, decide, max_frames=None):
     started = time.perf_counter()
     steps = list(episode.get("steps") or [])
@@ -28,15 +31,41 @@ def score_episode(episode, decide, max_frames=None):
     logs = []
     stop_step = None
     roles = None
-    for item in limited:
+    first_accept_step = None
+    unconfirmed_accepts = 0
+    pending_index = None
+    calls_so_far = 0
+    tokens_so_far = 0
+    for index, item in enumerate(limited):
         accepted, log = decide(episode, item)
         log = dict(log)
         log["step"] = item["step"]
         logs.append(log)
-        if accepted:
+        calls_so_far += len(log.get("calls") or [])
+        tokens_so_far += log.get("tokens") or 0
+        if (index + 1) % 10 == 0:
+            elapsed = time.perf_counter() - started
+            print(
+                f"progress id={episode.get('id')} frame={item['step']} "
+                f"calls={calls_so_far} tokens={tokens_so_far} elapsed={elapsed:.1f}",
+                flush=True,
+            )
+        if pending_index is None:
+            if accepted:
+                if first_accept_step is None:
+                    first_accept_step = item["step"]
+                pending_index = index
+            continue
+        offset = index - pending_index
+        if accepted and offset <= CONFIRM_AFTER:
             stop_step = item["step"]
             roles = item.get("roles")
             break
+        if offset == CONFIRM_AFTER:
+            unconfirmed_accepts += 1
+            pending_index = None
+    if pending_index is not None and stop_step is None:
+        unconfirmed_accepts += 1
     hit_cap = max_frames is not None and stop_step is None and len(steps) > len(limited)
     if hit_cap:
         outcome, kind = "capped", None
@@ -47,6 +76,8 @@ def score_episode(episode, decide, max_frames=None):
     total_tokens = sum(frame.get("tokens") or 0 for frame in logs)
     scored = dict(episode)
     scored.update({
+        "first_accept_step": first_accept_step,
+        "unconfirmed_accepts": unconfirmed_accepts,
         "stop_step": stop_step,
         "outcome": outcome,
         "kind": kind,
@@ -60,11 +91,14 @@ def score_episode(episode, decide, max_frames=None):
     return scored
 
 
-def _decide(verifier, root, http, client=None, model=None):
+def _decide(verifier, root, http, client=None, model=None, extra_body=None):
     fn = VERIFIERS[verifier]
 
     def decide(episode, item):
-        result = fn(episode, root / item["frame"], http, client=client, model=model)
+        result = fn(
+            episode, root / item["frame"], http,
+            client=client, model=model, extra_body=extra_body, step=item,
+        )
         return result["accept"], result["log"]
 
     return decide
@@ -128,9 +162,9 @@ def _select(episodes, ids):
 
 
 def score(episodes_path, verifier, out_path, http=None, decide=None, client=None, model=None,
-          ids=None, max_frames=None, workers=1):
+          ids=None, max_frames=None, workers=1, extra_body=None):
     root = Path(episodes_path).resolve().parent
-    choose = decide or _decide(verifier, root, http, client, model)
+    choose = decide or _decide(verifier, root, http, client, model, extra_body)
     episodes = _select(_read_jsonl(episodes_path), ids)
     if workers > 1:
         with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -143,6 +177,11 @@ def score(episodes_path, verifier, out_path, http=None, decide=None, client=None
         for row in rows:
             handle.write(json.dumps(row) + "\n")
     _summary(rows)
+    if verifier == "gt":
+        excluded = [row.get("id") for row in rows if row.get("stop_step") is None]
+        path = Path(str(out) + ".gt_excluded.txt")
+        path.write_text("".join(f"{task_id}\n" for task_id in excluded))
+        print("gt_excluded=" + ",".join(str(task_id) for task_id in excluded), flush=True)
     return rows
 
 
@@ -150,20 +189,25 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Score recorded episodes without the simulator.")
     parser.add_argument("--episodes", required=True)
     parser.add_argument("--verifier", required=True, choices=sorted(VERIFIERS))
-    parser.add_argument("--model", required=True)
+    parser.add_argument("--model")
     parser.add_argument("--ids", nargs="+")
     parser.add_argument("--max-frames", type=int)
     parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--extra-body")
     parser.add_argument("--out", required=True)
     return parser.parse_args(argv)
 
 
 def main(argv=None):
     args = parse_args(argv)
+    if args.verifier != "gt" and not args.model:
+        raise SystemExit("--model is required")
+    extra = json.loads(args.extra_body) if args.extra_body else None
     score(
         args.episodes, args.verifier, args.out,
-        client=dashscope_client(), model=args.model, ids=args.ids,
-        max_frames=args.max_frames, workers=args.workers,
+        client=None if args.verifier == "gt" else dashscope_client(),
+        model=args.model, ids=args.ids, max_frames=args.max_frames,
+        workers=args.workers, extra_body=extra,
     )
 
 
