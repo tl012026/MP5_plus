@@ -1,20 +1,39 @@
-"""Restore one generated task into a running AI2-THOR controller and re-check roles.
+"""Restore one v2 task into a running AI2-THOR controller and re-check it.
 
     from load_task import make_controller, load_task
     controller = make_controller()
     load_task(controller, task)
+
+v1 records are rejected. Roles are the target plus one same-type distractor per
+object-level condition. Context (lights) has no distractor.
 """
 
 import os
+from pathlib import Path
+
+import yaml
 
 CLOSED_FALLBACK = ("Fridge", "Cabinet", "Drawer", "Microwave", "Box", "Safe")
+CONTAINERS = ("Bowl", "Pot", "SinkBasin")
+NEAR_M = 0.6
+FAR_M = 1.0
+MIN_BBOX_PX = 16
+START_DISTANCE_M = 2.0
+VISIBILITY_M = 1.0
+YAWS = (0, 90, 180, 270)
+
+ACTION_REMOVE = "RemoveFromScene"
+ACTION_PLACE = "PlaceObjectAtPoint"
+ACTION_PHYSICS = "AdvancePhysicsStep"
+
+DIM_ORDER = ("state", "support", "attribute", "spatial", "context")
 
 
 class RoleError(RuntimeError):
     pass
 
 
-def make_controller(scene="FloorPlan1", platform=None, width=300, height=300):
+def make_controller(scene="FloorPlan1", platform=None, width=512, height=512):
     """Headless AI2-THOR. Default platform is CloudRendering (override with AI2THOR_PLATFORM)."""
     from ai2thor.controller import Controller
 
@@ -30,7 +49,7 @@ def make_controller(scene="FloorPlan1", platform=None, width=300, height=300):
         rotateStepDegrees=90,
         visibilityDistance=1.5,
         renderDepthImage=False,
-        renderInstanceSegmentation=False,
+        renderInstanceSegmentation=True,
     )
 
 
@@ -39,31 +58,47 @@ def reset_scene(controller, scene):
     return controller.last_event
 
 
+def load_vocab(path=None):
+    path = Path(path) if path else Path(__file__).with_name("vocab.yaml")
+    with open(path) as handle:
+        return yaml.safe_load(handle)
+
+
 def same_type(obj, target_type):
     kind = obj.get("objectType") or ""
     return kind == target_type or kind == f"{target_type}Sliced"
 
 
 def _by_id(objects):
-    return {o["objectId"]: o for o in objects}
+    return {o["objectId"]: o for o in objects if o.get("objectId")}
 
 
 def parent_objects(obj, by_id):
     return [by_id[i] for i in (obj.get("parentReceptacles") or []) if i in by_id]
 
 
-def on_open_surface(obj, objects, open_surfaces, closed_containers):
-    """True when a parent is an open surface and no parent is a shut container."""
+def parent_types(obj, objects):
     by_id = _by_id(objects)
-    parents = parent_objects(obj, by_id)
-    if any(p.get("objectType") in closed_containers and not p.get("isOpen") for p in parents):
-        return False
-    return any(p.get("objectType") in open_surfaces for p in parents)
+    return [p.get("objectType") for p in parent_objects(obj, by_id)]
 
 
 def has_parent_type(obj, objects, receptacle_type):
+    return receptacle_type in parent_types(obj, objects)
+
+
+def shut_in_closed(obj, objects, closed_containers):
     by_id = _by_id(objects)
-    return any(p.get("objectType") == receptacle_type for p in parent_objects(obj, by_id))
+    for parent in parent_objects(obj, by_id):
+        if parent.get("objectType") in closed_containers and not parent.get("isOpen"):
+            return True
+    return False
+
+
+def on_open_surface(obj, objects, open_surfaces, closed_containers):
+    """True when a parent is an open surface and no parent is a shut container."""
+    if shut_in_closed(obj, objects, closed_containers):
+        return False
+    return any(kind in open_surfaces for kind in parent_types(obj, objects))
 
 
 def horizontal_distance(a, b):
@@ -72,110 +107,241 @@ def horizontal_distance(a, b):
     return (dx * dx + dz * dz) ** 0.5
 
 
-def nearest_anchor_distance(obj, objects, anchor_type):
-    anchors = [o for o in objects if o.get("objectType") == anchor_type]
-    if not anchors:
+def material_key(obj):
+    return tuple(sorted(obj.get("salientMaterials") or []))
+
+
+def spatial_target_ok(distance, max_dist=NEAR_M):
+    return distance is not None and float(distance) <= float(max_dist)
+
+
+def spatial_distractor_ok(distance, far=FAR_M):
+    return distance is not None and float(distance) >= float(far)
+
+
+def spatial_ambiguous(distance, max_dist=NEAR_M, far=FAR_M):
+    return distance is not None and float(max_dist) < float(distance) < float(far)
+
+
+def ref_distances(obj, objects, ref_type):
+    refs = [o for o in objects if o.get("objectType") == ref_type]
+    if not refs:
+        return []
+    return [horizontal_distance(obj["position"], ref["position"]) for ref in refs]
+
+
+def nearest_ref_distance(obj, objects, ref_type):
+    dists = ref_distances(obj, objects, ref_type)
+    if not dists:
         return None
-    return min(horizontal_distance(obj["position"], a["position"]) for a in anchors)
+    return min(dists)
 
 
-def condition_flags(obj, objects, conditions, threshold):
-    """Fixed placement / next-to flags, plus the state flag when the task has a state."""
-    flags = {}
-    placement = conditions.get("placement")
-    nxt = conditions.get("next_to")
-    state = conditions.get("state")
-    if placement:
-        flags["placement"] = has_parent_type(obj, objects, placement)
-    if nxt:
-        dist = nearest_anchor_distance(obj, objects, nxt)
-        flags["next_to"] = dist is not None and dist <= float(threshold)
-    if state:
-        flags["state"] = bool(obj.get(state["property"])) == bool(state.get("value", True))
-    return flags
+def object_conditions(conditions):
+    return [(index, cond) for index, cond in enumerate(conditions) if cond.get("dim") != "context"]
 
 
-def expected_roles(conditions):
-    roles = ["target"]
-    if conditions.get("state"):
-        roles.append("distractor_for_state")
-    if conditions.get("placement"):
-        roles.append("distractor_for_placement")
-    if conditions.get("next_to"):
-        roles.append("distractor_for_next_to")
-    return roles
+def on_surfaces_for(room, vocab):
+    raw = list(vocab["rooms"][room]["open_surfaces"])
+    return [name for name in raw if name != "SinkBasin"]
 
 
-def _role_flags(role, conditions):
-    """What each condition must be for this role. A distractor flips only its own condition."""
-    flags = {}
-    if conditions.get("placement"):
-        flags["placement"] = role != "distractor_for_placement"
-    if conditions.get("next_to"):
-        flags["next_to"] = role != "distractor_for_next_to"
-    if conditions.get("state"):
-        flags["state"] = role != "distractor_for_state"
-    return flags
+def _support_holds(obj, objects, cond):
+    return has_parent_type(obj, objects, cond["receptacle"])
 
 
-def check_roles(objects, task):
-    """Label every target-type instance. Raise RoleError if the labels are not exactly the intended roles.
+def _support_violation_ok(obj, objects, cond, on_surfaces):
+    kinds = parent_types(obj, objects)
+    if cond["rel"] == "on":
+        if cond["receptacle"] in kinds:
+            return False
+        return any(kind in on_surfaces and kind != cond["receptacle"] for kind in kinds)
+    if cond["rel"] == "in":
+        if any(kind in CONTAINERS for kind in kinds):
+            return False
+        return any(kind in on_surfaces for kind in kinds)
+    return False
 
-    Returns the labeled instance dicts (target first).
+
+def condition_holds(obj, objects, cond):
+    dim = cond["dim"]
+    if dim == "context":
+        return True
+    if dim == "state":
+        return bool(obj.get(cond["field"])) == bool(cond["value"])
+    if dim == "support":
+        return _support_holds(obj, objects, cond)
+    if dim == "attribute":
+        return material_key(obj) == tuple(sorted(cond.get("value") or []))
+    if dim == "spatial":
+        dist = nearest_ref_distance(obj, objects, cond["ref_type"])
+        return spatial_target_ok(dist, cond.get("max_dist", NEAR_M))
+    raise RoleError(f"unknown condition dim {dim}")
+
+
+def violation_ok(obj, objects, cond, on_surfaces, far=FAR_M):
+    """The distractor breaks this one condition in the way the spec requires."""
+    dim = cond["dim"]
+    if dim == "state":
+        return bool(obj.get(cond["field"])) != bool(cond["value"])
+    if dim == "support":
+        return _support_violation_ok(obj, objects, cond, on_surfaces)
+    if dim == "attribute":
+        return material_key(obj) != tuple(sorted(cond.get("value") or []))
+    if dim == "spatial":
+        dists = ref_distances(obj, objects, cond["ref_type"])
+        return bool(dists) and all(spatial_distractor_ok(dist, far) for dist in dists)
+    return False
+
+
+def instances_of(objects, target_type):
+    return [obj for obj in objects if same_type(obj, target_type)]
+
+
+def _require_v2(task):
+    if task.get("schema") != "v2":
+        raise RoleError("expected a v2 task (schema 'v2'); v1 records are not supported")
+    if not isinstance(task.get("conditions"), list):
+        raise RoleError("v2 conditions must be a list")
+
+
+def check_roles(objects, task, vocab=None):
+    """Check target, distractors, uniqueness, and the spatial ambiguity band.
+
+    Returns {"target_id", "distractors"} with distractors ordered by condition index.
     """
+    _require_v2(task)
+    vocab = vocab or load_vocab()
     conditions = task["conditions"]
     target_type = task["target_type"]
-    open_surfaces = task["open_surfaces"]
-    closed = task.get("closed_containers") or list(CLOSED_FALLBACK)
-    threshold = task["near_threshold_m"]
-    wanted = expected_roles(conditions)
-    group = [o for o in objects if same_type(o, target_type)]
-    if len(group) != len(wanted):
-        raise RoleError(
-            f"{task.get('id', target_type)}: found {len(group)} {target_type} instances, want {len(wanted)}"
-        )
+    room = task["room"]
+    on_surfaces = on_surfaces_for(room, vocab)
+    closed = task.get("closed_containers") or list(vocab.get("closed_containers") or CLOSED_FALLBACK)
+    far = float(vocab.get("spatial_far_m", FAR_M))
+    group = instances_of(objects, target_type)
+    wanted = object_conditions(conditions)
     for obj in group:
-        if not on_open_surface(obj, objects, open_surfaces, closed):
-            raise RoleError(
-                f"{task.get('id', target_type)}: {obj.get('objectId')} is not on an open surface"
-            )
-    unused = list(group)
-    labeled = []
-    for role in wanted:
-        need = _role_flags(role, conditions)
+        if shut_in_closed(obj, objects, closed):
+            raise RoleError(f"{obj.get('objectId')} is inside a closed container")
+
+    for cond in conditions:
+        if cond.get("dim") != "spatial":
+            continue
+        for obj in group:
+            if any(spatial_ambiguous(dist, cond.get("max_dist", NEAR_M), far) for dist in ref_distances(obj, objects, cond["ref_type"])):
+                raise RoleError(f"{obj.get('objectId')} is in the spatial ambiguity band")
+
+    winners = [obj for obj in group if all(condition_holds(obj, objects, cond) for _, cond in wanted)]
+    if len(winners) != 1:
+        raise RoleError(
+            f"{task.get('task_id', target_type)}: {len(winners)} instances satisfy every condition"
+        )
+    target = winners[0]
+    distractors = []
+    used = {target.get("objectId")}
+    for index, cond in wanted:
         match = None
-        for obj in unused:
-            if condition_flags(obj, objects, conditions, threshold) == need:
+        for obj in group:
+            if obj.get("objectId") in used:
+                continue
+            others_ok = all(
+                condition_holds(obj, objects, other)
+                for other_index, other in wanted
+                if other_index != index
+            )
+            if others_ok and violation_ok(obj, objects, cond, on_surfaces, far):
                 match = obj
                 break
         if match is None:
-            raise RoleError(f"{task.get('id', target_type)}: no instance for role {role}")
-        unused.remove(match)
-        labeled.append(_instance_record(match, role))
-    if unused:
-        raise RoleError(f"{task.get('id', target_type)}: extra instance {unused[0].get('objectId')}")
-    if conditions.get("lights_off"):
-        switches = [o for o in objects if o.get("objectType") == "LightSwitch"]
-        if not switches or any(o.get("isToggled") for o in switches):
-            raise RoleError(f"{task.get('id', target_type)}: lights are not off")
-    return labeled
+            raise RoleError(f"no distractor violates only condition {index} ({cond['dim']})")
+        used.add(match.get("objectId"))
+        distractors.append({"object_id": match.get("objectId"), "violates": index})
+    if len(used) != len(group):
+        raise RoleError("a same-type instance is neither the target nor one distractor")
+
+    for cond in conditions:
+        if cond.get("dim") == "context" and cond.get("value") == "off":
+            switches = [obj for obj in objects if obj.get("objectType") == "LightSwitch"]
+            if not switches or any(obj.get("isToggled") for obj in switches):
+                raise RoleError("lights are not off")
+    return {"target_id": target.get("objectId"), "distractors": distractors}
 
 
-def _instance_record(obj, role):
+def bbox_shorter_side(box):
+    cmin, rmin, cmax, rmax = (int(v) for v in box)
+    return min(cmax - cmin + 1, rmax - rmin + 1)
+
+
+def detection_box(event, object_id):
+    dets = getattr(event, "instance_detections2D", None) or {}
+    try:
+        box = dets[object_id]
+    except Exception:
+        return None
+    if not box or len(box) != 4:
+        return None
+    return box
+
+
+def visible_enough(event, object_id, min_px=MIN_BBOX_PX):
+    obj = _by_id(event.metadata.get("objects") or []).get(object_id)
+    if obj is None or not obj.get("visible"):
+        return False
+    box = detection_box(event, object_id)
+    if box is None:
+        return False
+    return bbox_shorter_side(box) >= int(min_px)
+
+
+def metadata_visible(event, object_id):
+    obj = _by_id(event.metadata.get("objects") or []).get(object_id)
+    return bool(obj and obj.get("visible"))
+
+
+def reachable_positions(controller):
+    event = controller.step(action="GetReachablePositions")
+    return list(event.metadata.get("actionReturn") or [])
+
+
+def teleport(controller, position, yaw, horizon=30):
+    return controller.step(
+        action="Teleport",
+        position=position,
+        rotation={"x": 0, "y": int(yaw), "z": 0},
+        horizon=horizon,
+        standing=True,
+    )
+
+
+def pose_record(position, yaw, horizon=30):
     return {
-        "objectName": obj.get("name"),
-        "objectId": obj.get("objectId"),
-        "objectType": obj.get("objectType"),
-        "role": role,
-        "position": obj.get("position"),
-        "rotation": obj.get("rotation"),
-        "states": {
-            "isOpen": obj.get("isOpen"),
-            "isSliced": obj.get("isSliced"),
-            "isDirty": obj.get("isDirty"),
-            "isToggled": obj.get("isToggled"),
-        },
+        "position": {"x": float(position["x"]), "y": float(position["y"]), "z": float(position["z"])},
+        "rotation": {"x": 0, "y": int(yaw), "z": 0},
+        "horizon": int(horizon),
+        "standing": True,
     }
+
+
+def search_pose(controller, rng, positions, accept, max_distance=None, min_distance=None, anchor=None):
+    """First reachable pose accepted by `accept(event)`. Distances are horizontal."""
+    order = list(positions)
+    rng.shuffle(order)
+    yaws = list(YAWS)
+    for pos in order:
+        if anchor is not None and max_distance is not None:
+            if horizontal_distance(pos, anchor) > float(max_distance):
+                continue
+        if anchor is not None and min_distance is not None:
+            if horizontal_distance(pos, anchor) < float(min_distance):
+                continue
+        rng.shuffle(yaws)
+        for yaw in yaws:
+            event = teleport(controller, pos, yaw)
+            if not event.metadata.get("lastActionSuccess", False):
+                continue
+            if accept(event):
+                return pose_record(pos, yaw)
+    return None
 
 
 def object_poses(event):
@@ -201,6 +367,13 @@ def find_by_name(objects, object_name):
     return None
 
 
+def find_by_id(objects, object_id):
+    for obj in objects:
+        if obj.get("objectId") == object_id:
+            return obj
+    return None
+
+
 def receptacle_ids(objects, types):
     return sorted(o["objectId"] for o in objects if o.get("objectType") in types)
 
@@ -212,54 +385,109 @@ def _require(event, what):
     return event
 
 
-def load_task(controller, task):
-    """Reset the scene, replay the spawn and state actions, restore poses, lights, and the agent.
+def _candidate_ids(task):
+    ids = [task["target_id"]]
+    ids.extend(item["object_id"] for item in task.get("distractors") or [])
+    return ids
 
-    Raises RoleError if the metadata roles do not match the task.
+
+def _spatial_ref_visible(event, ref_type, anchor, max_dist):
+    objects = event.metadata.get("objects") or []
+    for obj in objects:
+        if obj.get("objectType") != ref_type:
+            continue
+        if horizontal_distance(obj["position"], anchor) > float(max_dist):
+            continue
+        if visible_enough(event, obj["objectId"]):
+            return True
+    return False
+
+
+def check_viewpoints(controller, task, vocab=None):
+    """Re-teleport to each stored pose and check visibility, bbox, and the start pose."""
+    _require_v2(task)
+    vocab = vocab or load_vocab()
+    min_px = int(vocab.get("min_bbox_px", MIN_BBOX_PX))
+    visibility_m = float(vocab.get("visibility_m", VISIBILITY_M))
+    start_m = float(vocab.get("start_distance_m", START_DISTANCE_M))
+    objects = controller.last_event.metadata["objects"]
+    target = find_by_id(objects, task["target_id"])
+    if target is None:
+        raise RoleError(f"target {task['target_id']} is missing")
+    start = task["start_pose"]
+    if horizontal_distance(start["position"], target["position"]) < start_m:
+        raise RoleError("start pose is closer than 2 m to the target")
+    event = teleport(controller, start["position"], start["rotation"]["y"], start.get("horizon", 30))
+    _require(event, f"{task.get('task_id')} start Teleport")
+    for object_id in _candidate_ids(task):
+        if metadata_visible(event, object_id):
+            raise RoleError(f"{object_id} is visible from the start pose")
+
+    spatial = next((cond for cond in task["conditions"] if cond.get("dim") == "spatial"), None)
+    for object_id, pose in (task.get("candidate_poses") or {}).items():
+        obj = find_by_id(controller.last_event.metadata["objects"], object_id)
+        if obj is None:
+            raise RoleError(f"candidate {object_id} is missing")
+        if horizontal_distance(pose["position"], obj["position"]) > visibility_m:
+            raise RoleError(f"stored pose for {object_id} is more than 1 m away")
+        event = teleport(controller, pose["position"], pose["rotation"]["y"], pose.get("horizon", 30))
+        _require(event, f"{task.get('task_id')} candidate Teleport")
+        if not visible_enough(event, object_id, min_px):
+            raise RoleError(f"{object_id} is not visible enough from its pose")
+        if spatial and object_id == task["target_id"]:
+            if not _spatial_ref_visible(event, spatial["ref_type"], obj["position"], spatial.get("max_dist", NEAR_M)):
+                raise RoleError("the spatial reference is not visible with the target")
+    teleport(controller, start["position"], start["rotation"]["y"], start.get("horizon", 30))
+
+
+def load_task(controller, task, vocab=None):
+    """Reset the scene, remove extras, replay state, restore poses, lights, and the start pose.
+
+    Raises RoleError when the metadata or the stored viewpoints do not match the task.
     """
+    _require_v2(task)
+    vocab = vocab or load_vocab()
     reset_scene(controller, task["scene"])
-    spawn = task["spawn"]
-    exclude = receptacle_ids(controller.last_event.metadata["objects"], spawn["excludedReceptacleTypes"])
-    event = controller.step(
-        action="InitialRandomSpawn",
-        randomSeed=int(spawn["randomSeed"]),
-        forceVisible=False,
-        numPlacementAttempts=int(spawn.get("numPlacementAttempts", 5)),
-        placeStationary=True,
-        numDuplicatesOfType=list(spawn.get("numDuplicatesOfType") or []),
-        excludedReceptacles=exclude,
-    )
-    _require(event, f"{task['id']} InitialRandomSpawn")
-    for act in task.get("state_actions") or []:
+    setup = task["setup"]
+    spawn = setup.get("spawn")
+    if spawn and spawn.get("numDuplicatesOfType"):
+        exclude = receptacle_ids(
+            controller.last_event.metadata["objects"],
+            spawn.get("excludedReceptacleTypes") or list(vocab.get("closed_containers") or CLOSED_FALLBACK),
+        )
+        event = controller.step(
+            action="InitialRandomSpawn",
+            randomSeed=int(spawn["randomSeed"]),
+            forceVisible=False,
+            numPlacementAttempts=int(spawn.get("numPlacementAttempts", 5)),
+            placeStationary=True,
+            numDuplicatesOfType=list(spawn.get("numDuplicatesOfType") or []),
+            excludedReceptacles=exclude,
+        )
+        _require(event, f"{task['task_id']} InitialRandomSpawn")
+    for object_id in setup.get("removed_ids") or []:
+        if find_by_id(controller.last_event.metadata["objects"], object_id) is None:
+            continue
+        event = controller.step(action=ACTION_REMOVE, objectId=object_id)
+        _require(event, f"{task['task_id']} {ACTION_REMOVE}")
+    for act in setup.get("state_actions") or []:
         obj = find_by_name(controller.last_event.metadata["objects"], act["objectName"])
         if obj is None:
-            raise RuntimeError(f"{task['id']}: {act['objectName']} is missing before {act['action']}")
+            raise RuntimeError(f"{task['task_id']}: {act['objectName']} is missing before {act['action']}")
         event = controller.step(action=act["action"], objectId=obj["objectId"], forceAction=True)
-        _require(event, f"{task['id']} {act['action']}")
+        _require(event, f"{task['task_id']} {act['action']}")
     event = controller.step(
         action="SetObjectPoses",
-        objectPoses=task["object_poses"],
+        objectPoses=setup["object_poses"],
         placeStationary=True,
     )
-    _require(event, f"{task['id']} SetObjectPoses")
-    for light in task.get("lights") or []:
-        obj = find_by_name(controller.last_event.metadata["objects"], light["objectName"])
-        if obj is None:
-            raise RuntimeError(f"{task['id']}: light {light['objectName']} is missing")
-        want = bool(light["isToggled"])
-        if bool(obj.get("isToggled")) == want:
-            continue
-        action = "ToggleObjectOn" if want else "ToggleObjectOff"
-        event = controller.step(action=action, objectId=obj["objectId"], forceAction=True)
-        _require(event, f"{task['id']} {action}")
-    agent = task["agent"]
-    event = controller.step(
-        action="Teleport",
-        position=agent["position"],
-        rotation=agent["rotation"],
-        horizon=agent["horizon"],
-        standing=agent.get("standing", True),
-    )
-    _require(event, f"{task['id']} Teleport")
-    check_roles(controller.last_event.metadata["objects"], task)
+    _require(event, f"{task['task_id']} SetObjectPoses")
+    if setup.get("lights_off"):
+        for obj in controller.last_event.metadata["objects"]:
+            if obj.get("objectType") != "LightSwitch" or not obj.get("isToggled"):
+                continue
+            event = controller.step(action="ToggleObjectOff", objectId=obj["objectId"], forceAction=True)
+            _require(event, f"{task['task_id']} ToggleObjectOff")
+    check_roles(controller.last_event.metadata["objects"], task, vocab)
+    check_viewpoints(controller, task, vocab)
     return controller.last_event

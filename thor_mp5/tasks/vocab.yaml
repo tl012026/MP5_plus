@@ -1,16 +1,24 @@
-# Conditional object search in AI2-THOR.
-# near_threshold_m is the horizontal (x/z) distance between object centers.
+# Conditional object search, schema v2.
+# near_threshold_m: a spatial target is this close (horizontal) to a reference.
+# spatial_far_m: a spatial distractor is at least this far from every reference.
+# Ambiguous band is the open interval between those two distances.
 
 near_threshold_m: 0.6
-lights_off_probability: 0.5
+spatial_far_m: 1.0
+visibility_m: 1.0
+min_bbox_px: 16
+start_distance_m: 2.0
+max_steps: 250
+render_size: 512
+containers: [Bowl, Pot, SinkBasin]
 closed_containers: [Fridge, Cabinet, Drawer, Microwave, Box, Safe]
 
-# Tasks per room inside one level. These four numbers sum to 50.
+# Tasks per room inside one level. These four numbers sum to 20.
 level_room_counts:
-  kitchen: 15
-  bedroom: 15
-  living: 10
-  bathroom: 10
+  kitchen: 6
+  bedroom: 6
+  living: 4
+  bathroom: 4
 
 rooms:
   kitchen:
@@ -38,8 +46,10 @@ rooms:
     open_surfaces: [CounterTop, SinkBasin, Toilet]
     anchors: [Sink, Toilet]
 
-# Core states. true_action makes the property true, false_action makes it false.
-# Bread cannot be unsliced; a sliced distractor is never required.
+# Pickupable types that show up in the 120-scene inventory.
+pickupable: [AlarmClock, Apple, BaseballBat, BasketBall, Book, Bottle, Bowl, Box, Bread, ButterKnife, CD, Candle, CellPhone, Cloth, CreditCard, Cup, DishSponge, Egg, Fork, HandTowel, Kettle, KeyChain, Knife, Ladle, Laptop, Lettuce, Mug, Newspaper, Pan, PaperTowelRoll, Pen, Pencil, PepperShaker, Pillow, Plate, Plunger, Potato, Pot, RemoteControl, SaltShaker, ScrubBrush, SoapBar, SoapBottle, Spatula, SprayBottle, Statue, TeddyBear, TennisRacket, ToiletPaper, Tomato, Vase, Watch, WateringCan, WineBottle]
+
+# Exactly these five object states. true_action makes the property true.
 states:
   Laptop:
     property: isOpen
@@ -65,4 +75,4 @@ states:
     property: isToggled
     true_action: ToggleObjectOn
     false_action: ToggleObjectOff
-    text: switched-on
+    text: turned on

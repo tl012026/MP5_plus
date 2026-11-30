@@ -1,24 +1,21 @@
-"""Generate conditional object-search tasks for AI2-THOR.
+"""Generate v2 conditional object-search tasks for AI2-THOR.
 
-Run on a GPU node, from any directory:
+    python generate_tasks.py --per-level 20 --seed 0 --feasibility feasibility.json --out tasks_v2.jsonl
+    python generate_tasks.py --dry-run 8 --seed 0 --feasibility tests/fixtures/feasibility_fixture.json
+    python generate_tasks.py --verify tasks_v2.jsonl
 
-    python generate_tasks.py --per-level 50 --seed 0 --out tasks_v1.jsonl
-    python generate_tasks.py --dry-run 5 --seed 0
-    python generate_tasks.py --verify tasks_v1.jsonl
-
-The first and third commands start AI2-THOR with CloudRendering.
---dry-run only prints sampled tasks. It does not start a simulator and does not write files.
-A full run writes the jsonl and a sibling summary, tasks_v1_summary.md next to --out.
-
-InitialRandomSpawn's count is the number of extra copies, on top of the objects already in the scene.
-A scene that already has more copies than the task needs is abandoned; a new seed cannot remove them.
+The first and third commands start AI2-THOR. --dry-run does not.
+InitialRandomSpawn's count is the number of extra copies on top of objects already in the scene.
+Objects beyond the target and its distractors are removed with RemoveFromScene.
 """
 
 import argparse
 import json
+import math
 import random
 import sys
 from collections import Counter
+from itertools import combinations
 from pathlib import Path
 
 import yaml
@@ -26,28 +23,57 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from load_task import (  # noqa: E402
+    ACTION_PHYSICS,
+    ACTION_PLACE,
+    ACTION_REMOVE,
+    DIM_ORDER,
     RoleError,
     check_roles,
-    find_by_name,
+    find_by_id,
+    horizontal_distance,
+    instances_of,
+    make_controller,
+    material_key,
+    metadata_visible,
+    object_conditions,
     object_poses,
-    on_open_surface,
+    on_surfaces_for,
+    reachable_positions,
     receptacle_ids,
+    ref_distances,
     same_type,
+    search_pose,
+    shut_in_closed,
+    spatial_ambiguous,
+    visible_enough,
 )
 
-LEVELS = ("L1", "L2", "L3", "L4")
 ROOM_ORDER = ("kitchen", "bedroom", "living", "bathroom")
-YAWS = (0, 90, 180, 270)
-MAX_AGENT_POSES = 40
+OBJECT_DIMS = ("state", "support", "attribute", "spatial")
+STATE_WORD = {
+    "isOpen": "open",
+    "isSliced": "sliced",
+    "isDirty": "dirty",
+    "isToggled": "turned on",
+}
 
 
-def load_vocab(path):
+def load_named_vocab(path):
     with open(path) as handle:
         vocab = yaml.safe_load(handle)
     missing = [name for name, room in vocab["rooms"].items() if "scene_ids" not in room]
     if missing:
         raise SystemExit(f"vocab rooms missing scene_ids: {missing}")
     return vocab
+
+
+def load_feasibility(path):
+    with open(path) as handle:
+        return json.load(handle)
+
+
+def default_fixture():
+    return Path(__file__).resolve().parent / "tests" / "fixtures" / "feasibility_fixture.json"
 
 
 def room_quotas(per_level, vocab):
@@ -64,25 +90,10 @@ def room_quotas(per_level, vocab):
     return floors
 
 
-def slots_for_level(level, quotas):
-    slots = []
-    for room in ROOM_ORDER:
-        slots.extend((level, room) for _ in range(quotas[room]))
-    return slots
-
-
-def phrase(name, vocab):
-    del vocab
-    special = {
-        "CounterTop": "countertop",
-        "Bread": "loaf of bread",
-        "ToiletPaper": "roll of toilet paper",
-    }
-    if name in special:
-        return special[name]
+def phrase(name):
     parts = []
     chunk = ""
-    for char in name:
+    for char in str(name):
         if char.isupper() and chunk:
             parts.append(chunk)
             chunk = char
@@ -94,424 +105,706 @@ def phrase(name, vocab):
 
 
 def article(text):
-    return "an" if text[:1].lower() in "aeiou" else "a"
+    return "an" if str(text)[:1].lower() in "aeiou" else "a"
 
 
-def task_text(room, target_type, conditions, vocab):
-    head = phrase(target_type, vocab)
-    state = conditions.get("state")
-    if state:
-        head = f"{state['text']} {head}"
-    sentence = f"Find {article(head)} {head}"
-    if conditions.get("placement"):
-        sentence += f" on the {phrase(conditions['placement'], vocab)}"
-    if conditions.get("next_to"):
-        sentence += f" next to the {phrase(conditions['next_to'], vocab)}"
-    sentence += f" in the {vocab['rooms'][room]['name']}"
-    if conditions.get("lights_off"):
-        sentence += " with the lights off"
+def material_words(values):
+    return " and ".join(str(value).lower() for value in values)
+
+
+def condition_phrase(cond):
+    dim = cond["dim"]
+    if dim == "state":
+        return f"that is {STATE_WORD[cond['field']]}"
+    if dim == "support":
+        where = "on" if cond["rel"] == "on" else "in"
+        return f"{where} the {phrase(cond['receptacle'])}"
+    if dim == "attribute":
+        return f"made of {material_words(cond['value'])}"
+    if dim == "spatial":
+        return f"next to the {phrase(cond['ref_type'])}"
+    if dim == "context":
+        return ", with the lights off"
+    raise RuntimeError(f"unknown dim {dim}")
+
+
+def fixed_question(target_type, cond):
+    name = phrase(target_type)
+    dim = cond["dim"]
+    if dim == "state":
+        return f"Is the {name} {STATE_WORD[cond['field']]}?"
+    if dim == "support":
+        rel = "on" if cond["rel"] == "on" else "in"
+        surface = phrase(cond["receptacle"])
+        return f"Is the {name} {rel} {article(surface)} {surface}?"
+    if dim == "attribute":
+        return f"Is the {name} made of {material_words(cond['value'])}?"
+    if dim == "spatial":
+        ref = phrase(cond["ref_type"])
+        return f"Is the {name} next to {article(ref)} {ref}?"
+    if dim == "context":
+        return "Are the lights in the room off?"
+    raise RuntimeError(f"unknown dim {dim}")
+
+
+def render_instruction(target_type, conditions):
+    ordered = sorted(conditions, key=lambda cond: DIM_ORDER.index(cond["dim"]))
+    sentence = f"Find the {phrase(target_type)}"
+    for cond in ordered:
+        if cond["dim"] == "context":
+            sentence += ", with the lights off"
+        else:
+            sentence += " " + condition_phrase(cond)
     return sentence + "."
 
 
-def _anchors_for(room_info, target_type, placement):
-    skip = {target_type}
-    if placement:
-        skip.add(placement)
-    return [name for name in room_info["anchors"] if name not in skip]
+def render_questions(target_type, conditions):
+    ordered = sorted(conditions, key=lambda cond: DIM_ORDER.index(cond["dim"]))
+    return [fixed_question(target_type, cond) for cond in ordered]
 
 
-def sample_conditions(rng, level, room, target_type, vocab):
-    room_info = vocab["rooms"][room]
-    has_state = target_type in (vocab.get("states") or {})
-    placement = None
-    nxt = None
-    state = None
-    lights_off = False
-    if level == "L1":
-        chosen = []
-    elif level == "L2":
-        options = ["placement", "next_to"] + (["state"] if has_state else [])
-        chosen = [rng.choice(options)]
-    elif level == "L3":
-        options = ["placement", "next_to"] + (["state"] if has_state else [])
-        if len(options) < 2:
-            raise RuntimeError(f"{room} {target_type} cannot fill two object conditions")
-        chosen = rng.sample(options, 2) if len(options) > 2 else list(options)
-    else:
-        chosen = ["state", "placement", "next_to"] if has_state else ["placement", "next_to"]
-        lights_off = rng.random() < float(vocab["lights_off_probability"])
-    if "placement" in chosen:
-        placement = rng.choice(list(room_info["open_surfaces"]))
-    if "next_to" in chosen:
-        anchors = _anchors_for(room_info, target_type, placement)
-        if not anchors:
-            raise RuntimeError(f"no next-to anchor for {target_type} in {room}")
-        nxt = rng.choice(anchors)
+def _entry(feas, section, scene, type_name):
+    return ((feas.get(section) or {}).get(scene) or {}).get(type_name)
+
+
+def material_sets(entry):
+    found = []
+    for mats in (entry or {}).get("instances") or []:
+        key = tuple(sorted(mats))
+        if key not in found:
+            found.append(key)
+    return found
+
+
+def feasible_dims(scene, target_type, room, vocab, feas):
+    dims = set()
+    if target_type in (vocab.get("states") or {}):
+        dims.add("state")
+    surfaces = on_surfaces_for(room, vocab)
+    containers = [
+        name for name in vocab.get("containers") or ()
+        if (_entry(feas, "containment", scene, target_type) or {}).get(name)
+    ]
+    if len(surfaces) >= 2 or containers:
+        dims.add("support")
+    if len(material_sets(_entry(feas, "attribute", scene, target_type))) >= 2:
+        dims.add("attribute")
+    refs = [ref for ref in (_entry(feas, "spatial", scene, target_type) or []) if ref != target_type]
+    if refs:
+        dims.add("spatial")
+    return dims
+
+
+def choose_dims(rng, level, available):
+    """Return a list of dim names, or None when this scene and type cannot fill the level."""
+    level = int(level)
+    if level == 1:
+        pool = [dim for dim in ("state", "support") if dim in available]
+        if not pool:
+            return None
+        return [rng.choice(pool)]
+    if level == 2:
+        pool = [dim for dim in OBJECT_DIMS if dim in available]
+        if len(pool) < 2:
+            return None
+        return rng.sample(pool, 2)
+    if level == 3:
+        pool = [dim for dim in OBJECT_DIMS if dim in available]
+        if len(pool) < 3:
+            return None
+        options = [combo for combo in combinations(pool, 3) if "attribute" in combo or "spatial" in combo]
+        if not options:
+            return None
+        return list(rng.choice(options))
+    if level == 4:
+        if "spatial" not in available:
+            return None
+        extras = [dim for dim in ("state", "support", "attribute") if dim in available]
+        if len(extras) < 2:
+            return None
+        if len(extras) >= 3 and rng.random() < 0.5:
+            picked = list(extras)
+        else:
+            picked = rng.sample(extras, 2)
+        return picked + ["spatial", "context"]
+    raise RuntimeError(f"unknown level {level}")
+
+
+def _support_choices(scene, target_type, room, vocab, feas):
+    choices = []
+    surfaces = on_surfaces_for(room, vocab)
+    if len(surfaces) >= 2:
+        choices.append(("on", surfaces))
+    containers = [
+        name for name in vocab.get("containers") or ()
+        if (_entry(feas, "containment", scene, target_type) or {}).get(name)
+    ]
+    if containers:
+        choices.append(("in", containers))
+    return choices
+
+
+def fill_conditions(rng, dims, scene, target_type, room, vocab, feas):
+    chosen = set(dims)
+    conditions = []
     if "state" in chosen:
         spec = vocab["states"][target_type]
-        state = {
-            "property": spec["property"],
+        conditions.append({
+            "dim": "state",
+            "type": target_type,
+            "field": spec["property"],
             "value": True,
-            "text": spec["text"],
-            "true_action": spec["true_action"],
-            "false_action": spec["false_action"],
-        }
-    return {
-        "state": state,
-        "placement": placement,
-        "next_to": nxt,
-        "lights_off": lights_off,
-    }
+        })
+    if "support" in chosen:
+        choices = _support_choices(scene, target_type, room, vocab, feas)
+        if not choices:
+            return None
+        rel, options = rng.choice(choices)
+        conditions.append({"dim": "support", "rel": rel, "receptacle": rng.choice(list(options))})
+    if "attribute" in chosen:
+        sets = material_sets(_entry(feas, "attribute", scene, target_type))
+        if len(sets) < 2:
+            return None
+        picked = list(rng.choice(sets))
+        conditions.append({"dim": "attribute", "field": "salientMaterials", "value": picked})
+    if "spatial" in chosen:
+        refs = [ref for ref in (_entry(feas, "spatial", scene, target_type) or []) if ref != target_type]
+        if not refs:
+            return None
+        conditions.append({
+            "dim": "spatial",
+            "rel": "next_to",
+            "ref_type": rng.choice(list(refs)),
+            "max_dist": float(vocab["near_threshold_m"]),
+        })
+    if "context" in chosen:
+        conditions.append({"dim": "context", "field": "lights", "value": "off"})
+    conditions.sort(key=lambda cond: DIM_ORDER.index(cond["dim"]))
+    return conditions
 
 
-def sample_spec(rng, level, room, vocab):
-    room_info = vocab["rooms"][room]
-    target_type = rng.choice(list(room_info["targets"]))
-    conditions = sample_conditions(rng, level, room, target_type, vocab)
-    scene = rng.choice(list(room_info["scene_ids"]))
-    return {
-        "level": level,
-        "room": room,
-        "scene": scene,
-        "target_type": target_type,
-        "conditions": conditions,
-        "text": task_text(room, target_type, conditions, vocab),
-        "open_surfaces": list(room_info["open_surfaces"]),
-        "near_threshold_m": float(vocab["near_threshold_m"]),
-        "closed_containers": list(vocab["closed_containers"]),
-    }
-
-
-def needed_copies(conditions):
-    """1 target, plus one distractor for each object condition. Lights are not an object condition."""
-    n = 1
-    if conditions.get("state"):
-        n += 1
-    if conditions.get("placement"):
-        n += 1
-    if conditions.get("next_to"):
-        n += 1
-    return n
-
-
-def instances_of(objects, target_type):
-    return [obj for obj in objects if same_type(obj, target_type)]
-
-
-def plan_state_actions(objects, task):
-    """Pick which instance plays which role, then the actions that make the state column true or false.
-
-    Placement and next-to are left as the spawn put them. Returns (actions, reason).
-    actions is None when this layout cannot host the roles.
-    """
-    conditions = task["conditions"]
-    state = conditions.get("state")
-    group = instances_of(objects, task["target_type"])
-    closed = task["closed_containers"]
-    surfaces = task["open_surfaces"]
-    if any(not on_open_surface(obj, objects, surfaces, closed) for obj in group):
-        return None, "an instance is inside a closed container or off an open surface"
-    if len(group) != needed_copies(conditions):
-        return None, f"{len(group)} instances, want {needed_copies(conditions)}"
-    # Match on placement and next-to only. State is applied afterwards.
-    probe = dict(conditions)
-    probe["state"] = None
-    from load_task import condition_flags, expected_roles, _role_flags
-
-    unused = sorted(group, key=lambda obj: obj.get("objectId") or "")
-    chosen = {}
-    for role in expected_roles(conditions):
-        need = _role_flags(role, probe)
-        match = None
-        for obj in unused:
-            flags = condition_flags(obj, objects, probe, task["near_threshold_m"])
-            if flags == need:
-                match = obj
-                break
-        if match is None:
-            return None, f"no layout for {role}"
-        unused.remove(match)
-        chosen[role] = match
-    actions = []
-    if state:
-        for role, obj in chosen.items():
-            want = role != "distractor_for_state"
-            have = bool(obj.get(state["property"]))
-            if have == want:
+def sample_spec(rng, level, room, vocab, feas):
+    info = vocab["rooms"][room]
+    scenes = list(info["scene_ids"])
+    rng.shuffle(scenes)
+    types = list(info["targets"])
+    rng.shuffle(types)
+    for scene in scenes:
+        for target_type in types:
+            available = feasible_dims(scene, target_type, room, vocab, feas)
+            dims = choose_dims(rng, level, available)
+            if not dims:
                 continue
-            action = state["true_action"] if want else state["false_action"]
-            if not action:
-                return None, f"cannot set {state['property']}={want} on {obj.get('objectId')}"
-            actions.append({"objectName": obj.get("name"), "action": action, "role": role})
-    return actions, ""
+            conditions = fill_conditions(rng, dims, scene, target_type, room, vocab, feas)
+            if not conditions:
+                continue
+            return {
+                "schema": "v2",
+                "level": int(level),
+                "room": room,
+                "scene": scene,
+                "target_type": target_type,
+                "conditions": conditions,
+                "instruction": render_instruction(target_type, conditions),
+                "fixed_questions": render_questions(target_type, conditions),
+                "open_surfaces": on_surfaces_for(room, vocab),
+                "closed_containers": list(vocab["closed_containers"]),
+                "near_threshold_m": float(vocab["near_threshold_m"]),
+                "max_steps": int(vocab.get("max_steps", 250)),
+            }
+    raise RuntimeError(f"no feasible L{level} spec in {room}")
 
 
-def apply_actions(controller, actions, task_id):
-    for act in actions:
-        obj = find_by_name(controller.last_event.metadata["objects"], act["objectName"])
-        if obj is None:
-            raise RoleError(f"{task_id}: lost {act['objectName']} before {act['action']}")
-        event = controller.step(action=act["action"], objectId=obj["objectId"], forceAction=True)
-        if not event.metadata.get("lastActionSuccess", False):
-            message = event.metadata.get("errorMessage") or "action failed"
-            raise RoleError(f"{task_id}: {act['action']} failed: {message}")
+def spec_obeys_level(spec):
+    conditions = spec["conditions"]
+    dims = [cond["dim"] for cond in conditions]
+    if len(dims) != len(set(dims)):
+        return False
+    if dims != sorted(dims, key=DIM_ORDER.index):
+        return False
+    if "context" in dims and dims[-1] != "context":
+        return False
+    support = [cond for cond in conditions if cond["dim"] == "support"]
+    if len(support) > 1:
+        return False
+    level = int(spec["level"])
+    n = len(conditions)
+    if level == 1:
+        return n == 1 and dims[0] in ("state", "support")
+    if level == 2:
+        return n == 2 and set(dims) <= set(OBJECT_DIMS)
+    if level == 3:
+        return n == 3 and ("attribute" in dims or "spatial" in dims) and "context" not in dims
+    if level == 4:
+        return n in (4, 5) and "spatial" in dims and "context" in dims
+    return False
+
+
+def _top_center(obj):
+    box = obj.get("axisAlignedBoundingBox") or {}
+    center = box.get("center") or obj.get("position") or {"x": 0, "y": 0, "z": 0}
+    size = box.get("size") or {"x": 0, "y": 0, "z": 0}
+    return {
+        "x": float(center["x"]),
+        "y": float(center["y"]) + float(size.get("y") or 0) / 2.0,
+        "z": float(center["z"]),
+    }
+
+
+def _shift(pos, dx, dz):
+    return {"x": pos["x"] + dx, "y": pos["y"], "z": pos["z"] + dz}
+
+
+def _objects_of_type(objects, type_name):
+    return [obj for obj in objects if obj.get("objectType") == type_name]
+
+
+def _place_near(refs, y_pos):
+    origin = refs[0]["position"]
+    for dist in (0.3, 0.4, 0.5):
+        for step in range(16):
+            angle = step * math.pi / 8.0
+            pos = {
+                "x": float(origin["x"]) + dist * math.cos(angle),
+                "y": y_pos,
+                "z": float(origin["z"]) + dist * math.sin(angle),
+            }
+            dists = []
+            for ref in refs:
+                dists.append(horizontal_distance(pos, ref["position"]))
+            if dists and min(dists) <= 0.6 and not any(spatial_ambiguous(d) for d in dists):
+                return pos
+    return None
+
+
+def _place_far(refs, y_pos):
+    origin = refs[0]["position"]
+    for dist in (1.2, 1.6, 2.0, 2.5):
+        for step in range(16):
+            angle = step * math.pi / 8.0
+            pos = {
+                "x": float(origin["x"]) + dist * math.cos(angle),
+                "y": y_pos,
+                "z": float(origin["z"]) + dist * math.sin(angle),
+            }
+            dists = [horizontal_distance(pos, ref["position"]) for ref in refs]
+            if dists and all(d >= 1.0 for d in dists):
+                return pos
+    return None
+
+
+def plan_state_actions(assigned, state_cond, state_index, vocab):
+    """Actions that make every role match the state column. None when a value cannot be set."""
+    if not state_cond:
+        return []
+    spec = vocab["states"][state_cond["type"]]
+    actions = []
+    for index, obj in assigned:
+        want = False if index == state_index else bool(state_cond["value"])
+        have = bool(obj.get(spec["property"]))
+        if have == want:
+            continue
+        action = spec["true_action"] if want else spec["false_action"]
+        if not action:
+            return None
+        actions.append({"objectName": obj.get("name"), "action": action})
+    return actions
+
+
+def _attribute_pools(usable, attribute_cond, need_satisfying):
+    if not attribute_cond:
+        return usable, []
+    target_key = tuple(sorted(attribute_cond["value"]))
+    same = [obj for obj in usable if material_key(obj) == target_key]
+    other = [obj for obj in usable if material_key(obj) != target_key]
+    if len(same) < need_satisfying or not other:
+        return None
+    return same, other
+
+
+def _assign(usable, conditions, block_other_ids=None):
+    """Pair instances with the target (index None) and each object-condition distractor.
+
+    Spawned copies are kept out of the other-material pool when the probe says
+    duplicates do not change materials.
+    """
+    wanted = object_conditions(conditions)
+    attribute = next((cond for _, cond in wanted if cond["dim"] == "attribute"), None)
+    attribute_index = next((index for index, cond in wanted if cond["dim"] == "attribute"), None)
+    blocked = set(block_other_ids or ())
+    if attribute is not None and blocked:
+        usable_for_other = [obj for obj in usable if obj.get("objectId") not in blocked]
+        # Satisfying copies may still be spawned; only the contrasting material must be native.
+        same_key = tuple(sorted(attribute["value"]))
+        same = [obj for obj in usable if material_key(obj) == same_key]
+        other = [obj for obj in usable_for_other if material_key(obj) != same_key]
+        if len(same) < len(wanted) or not other:
+            return None
+    else:
+        pools = _attribute_pools(usable, attribute, len(wanted))
+        if pools is None:
+            return None
+        same, other = pools
+    assigned = []
+    if attribute is None:
+        if len(usable) < 1 + len(wanted):
+            return None
+        chosen = list(usable[: 1 + len(wanted)])
+        assigned.append((None, chosen[0]))
+        for slot, obj in zip(wanted, chosen[1:]):
+            assigned.append((slot[0], obj))
+        return assigned
+    assigned.append((None, same[0]))
+    cursor = 1
+    for index, _cond in wanted:
+        if index == attribute_index:
+            assigned.append((index, other[0]))
+        else:
+            assigned.append((index, same[cursor]))
+            cursor += 1
+    return assigned
+
+
+def _step_ok(event, what):
+    if not event.metadata.get("lastActionSuccess", False):
+        message = event.metadata.get("errorMessage") or "action failed"
+        raise RoleError(f"{what}: {message}")
+    return event
+
+
+def _remove_extras(controller, keep_ids):
+    removed = []
+    for obj in list(controller.last_event.metadata["objects"]):
+        if obj.get("objectId") in keep_ids:
+            continue
+        if not same_type(obj, controller._mp5_target_type):
+            continue
+        event = controller.step(action=ACTION_REMOVE, objectId=obj["objectId"])
+        _step_ok(event, ACTION_REMOVE)
+        removed.append(obj["objectId"])
+    return removed
+
+
+def _receptacle(objects, type_name, skip_ids):
+    for obj in objects:
+        if obj.get("objectType") == type_name and obj.get("objectId") not in skip_ids:
+            return obj
+    return None
+
+
+def _apply_positions(controller, positions, conditions):
+    for object_id, pos in positions.items():
+        event = controller.step(action=ACTION_PLACE, objectId=object_id, position=pos)
+        _step_ok(event, ACTION_PLACE)
+    event = controller.step(action=ACTION_PHYSICS, timeStep=0.05)
+    if not event.metadata.get("lastActionSuccess", False):
+        raise RoleError(event.metadata.get("errorMessage") or f"{ACTION_PHYSICS} failed")
+    support = next((cond for cond in conditions if cond["dim"] == "support" and cond["rel"] == "in"), None)
+    if support:
+        objects = controller.last_event.metadata["objects"]
+        # The caller checks roles after state actions; a missing parent fails that check.
+
+
+def _lights_off(conditions):
+    return any(cond.get("dim") == "context" and cond.get("value") == "off" for cond in conditions)
 
 
 def set_lights(controller, lights_off):
-    switches = [o for o in controller.last_event.metadata["objects"] if o.get("objectType") == "LightSwitch"]
+    switches = [obj for obj in controller.last_event.metadata["objects"] if obj.get("objectType") == "LightSwitch"]
     if lights_off:
         if not switches:
             raise RoleError("scene has no LightSwitch")
         for obj in switches:
             if obj.get("isToggled"):
                 event = controller.step(action="ToggleObjectOff", objectId=obj["objectId"], forceAction=True)
-                if not event.metadata.get("lastActionSuccess", False):
-                    raise RoleError(event.metadata.get("errorMessage") or "ToggleObjectOff failed")
-    lights = []
-    for obj in controller.last_event.metadata["objects"]:
-        if obj.get("objectType") == "LightSwitch":
-            lights.append({"objectName": obj.get("name"), "isToggled": bool(obj.get("isToggled"))})
-    return lights
+                _step_ok(event, "ToggleObjectOff")
+    return lights_off
 
 
-def target_visible(objects, target_type):
-    return any(same_type(obj, target_type) and obj.get("visible") for obj in objects)
+def _candidate_pose(controller, rng, positions, obj, conditions, min_px):
+    spatial = next((cond for cond in conditions if cond["dim"] == "spatial"), None)
+
+    def accept(event):
+        if not visible_enough(event, obj["objectId"], min_px):
+            return False
+        if spatial and obj.get("objectId") == controller._mp5_target_id:
+            objects = event.metadata["objects"]
+            anchor = find_by_id(objects, obj["objectId"])
+            if anchor is None:
+                return False
+            ok = False
+            for ref in objects:
+                if ref.get("objectType") != spatial["ref_type"]:
+                    continue
+                if horizontal_distance(ref["position"], anchor["position"]) > float(spatial.get("max_dist", 0.6)):
+                    continue
+                if visible_enough(event, ref["objectId"], min_px):
+                    ok = True
+                    break
+            if not ok:
+                return False
+        return True
+
+    pose = search_pose(
+        controller, rng, positions, accept,
+        max_distance=1.0, anchor=obj["position"],
+    )
+    if pose is None:
+        raise RoleError(f"no visible pose within 1 m of {obj.get('objectId')}")
+    return pose
 
 
-def choose_agent_pose(controller, rng, target_type):
-    event = controller.step(action="GetReachablePositions")
-    positions = list(event.metadata.get("actionReturn") or [])
-    if not positions:
-        raise RoleError("no reachable positions")
-    rng.shuffle(positions)
-    yaws = list(YAWS)
-    tried = 0
-    for pos in positions:
-        rng.shuffle(yaws)
-        for yaw in yaws:
-            if tried >= MAX_AGENT_POSES:
-                raise RoleError("no agent pose hides every target instance")
-            tried += 1
-            rotation = {"x": 0, "y": int(yaw), "z": 0}
-            event = controller.step(
-                action="Teleport",
-                position=pos,
-                rotation=rotation,
-                horizon=30,
-                standing=True,
-            )
-            if not event.metadata.get("lastActionSuccess", False):
-                continue
-            if not target_visible(event.metadata["objects"], target_type):
-                return {
-                    "position": pos,
-                    "rotation": rotation,
-                    "horizon": 30,
-                    "standing": True,
-                }
-    raise RoleError("no agent pose hides every target instance")
+def _start_pose(controller, rng, positions, target, candidate_ids, start_m):
+    def accept(event):
+        return not any(metadata_visible(event, object_id) for object_id in candidate_ids)
+
+    pose = search_pose(
+        controller, rng, positions, accept,
+        min_distance=start_m, anchor=target["position"],
+    )
+    if pose is None:
+        raise RoleError("no start pose hides every candidate")
+    return pose
 
 
-def spawn_kwargs(spec, objects, seed):
-    need = needed_copies(spec["conditions"])
-    have = len(instances_of(objects, spec["target_type"]))
+def spawn_kwargs(spec, objects, seed, need):
+    have = len([obj for obj in instances_of(objects, spec["target_type"]) if not shut_in_closed(obj, objects, spec["closed_containers"])])
     if have > need:
-        raise RoleError(f"scene already has {have} {spec['target_type']}, task needs {need}")
-    extra = need - have
+        extra = 0
+    else:
+        extra = need - have
     duplicates = [{"objectType": spec["target_type"], "count": extra}] if extra else []
-    exclude = receptacle_ids(objects, spec["closed_containers"])
     return {
         "randomSeed": int(seed),
         "numDuplicatesOfType": duplicates,
         "excludedReceptacleTypes": list(spec["closed_containers"]),
-        "excludedReceptacles": exclude,
         "numPlacementAttempts": 5,
     }
 
 
-def try_once(controller, spec, seed, rng):
-    """Return a task dict, or raise RoleError."""
+def try_once(controller, spec, seed, rng, vocab, feas):
     controller.reset(scene=spec["scene"])
+    controller._mp5_target_type = spec["target_type"]
     before = controller.last_event.metadata["objects"]
-    spawn = spawn_kwargs(spec, before, seed)
-    event = controller.step(
-        action="InitialRandomSpawn",
-        randomSeed=spawn["randomSeed"],
-        forceVisible=False,
-        numPlacementAttempts=spawn["numPlacementAttempts"],
-        placeStationary=True,
-        numDuplicatesOfType=spawn["numDuplicatesOfType"],
-        excludedReceptacles=spawn["excludedReceptacles"],
-    )
-    if not event.metadata.get("lastActionSuccess", False):
-        raise RoleError(event.metadata.get("errorMessage") or "InitialRandomSpawn failed")
-    actions, reason = plan_state_actions(controller.last_event.metadata["objects"], spec)
+    need = 1 + len(object_conditions(spec["conditions"]))
+    spawn = spawn_kwargs(spec, before, seed, need)
+    if spawn["numDuplicatesOfType"]:
+        event = controller.step(
+            action="InitialRandomSpawn",
+            randomSeed=spawn["randomSeed"],
+            forceVisible=False,
+            numPlacementAttempts=spawn["numPlacementAttempts"],
+            placeStationary=True,
+            numDuplicatesOfType=spawn["numDuplicatesOfType"],
+            excludedReceptacles=receptacle_ids(before, spec["closed_containers"]),
+        )
+        _step_ok(event, "InitialRandomSpawn")
+    objects = controller.last_event.metadata["objects"]
+    spawned_ids = {obj["objectId"] for obj in instances_of(objects, spec["target_type"])} - {
+        obj["objectId"] for obj in instances_of(before, spec["target_type"])
+    }
+    attribute = next((cond for cond in spec["conditions"] if cond["dim"] == "attribute"), None)
+    entry = _entry(feas, "attribute", spec["scene"], spec["target_type"]) if attribute else None
+    block_other = spawned_ids if attribute and not (entry or {}).get("duplicates_differ") else set()
+    usable = [
+        obj for obj in instances_of(objects, spec["target_type"])
+        if not shut_in_closed(obj, objects, spec["closed_containers"])
+    ]
+    assigned = _assign(usable, spec["conditions"], block_other)
+    if assigned is None:
+        raise RoleError("instances cannot fill the target and distractors")
+    keep = {obj["objectId"] for _, obj in assigned}
+    removed = _remove_extras(controller, keep)
+    objects = controller.last_event.metadata["objects"]
+    fresh = []
+    for index, obj in assigned:
+        current = find_by_id(objects, obj["objectId"])
+        if current is None:
+            raise RoleError(f"lost {obj.get('objectId')} before placement")
+        fresh.append((index, current))
+    positions = _layout_on_surfaces(fresh, spec["conditions"], objects, spec["open_surfaces"])
+    _apply_positions(controller, positions, spec["conditions"])
+    state = next((cond for cond in spec["conditions"] if cond["dim"] == "state"), None)
+    state_index = next((index for index, cond in object_conditions(spec["conditions"]) if cond["dim"] == "state"), None)
+    current_assigned = []
+    for index, obj in fresh:
+        current = find_by_id(controller.last_event.metadata["objects"], obj["objectId"])
+        if current is None:
+            raise RoleError(f"lost {obj.get('objectId')} after placement")
+        current_assigned.append((index, current))
+    actions = plan_state_actions(current_assigned, state, state_index, vocab)
     if actions is None:
-        raise RoleError(reason)
-    apply_actions(controller, actions, spec.get("id", spec["target_type"]))
-    lights = set_lights(controller, spec["conditions"]["lights_off"])
-    labeled = check_roles(controller.last_event.metadata["objects"], spec)
+        raise RoleError("cannot set the required object state")
+    for act in actions:
+        obj = next(item for item in controller.last_event.metadata["objects"] if item.get("name") == act["objectName"])
+        event = controller.step(action=act["action"], objectId=obj["objectId"], forceAction=True)
+        _step_ok(event, act["action"])
+    lights_off = set_lights(controller, _lights_off(spec["conditions"]))
+    labeled = check_roles(controller.last_event.metadata["objects"], {
+        **spec,
+        "task_id": spec.get("task_id", spec["target_type"]),
+    }, vocab)
     pose_event = controller.step(action="GetObjectPoses")
     poses = object_poses(pose_event if pose_event.metadata.get("lastActionSuccess") else controller.last_event)
-    agent = choose_agent_pose(controller, rng, spec["target_type"])
+    objects = controller.last_event.metadata["objects"]
+    positions_reach = reachable_positions(controller)
+    if not positions_reach:
+        raise RoleError("no reachable positions")
+    min_px = int(vocab.get("min_bbox_px", 16))
+    controller._mp5_target_id = labeled["target_id"]
+    candidate_poses = {}
+    for object_id in [labeled["target_id"]] + [item["object_id"] for item in labeled["distractors"]]:
+        obj = find_by_id(objects, object_id)
+        candidate_poses[object_id] = _candidate_pose(controller, rng, positions_reach, obj, spec["conditions"], min_px)
+    target = find_by_id(controller.last_event.metadata["objects"], labeled["target_id"])
+    start = _start_pose(
+        controller, rng, positions_reach, target,
+        [labeled["target_id"]] + [item["object_id"] for item in labeled["distractors"]],
+        float(vocab.get("start_distance_m", 2.0)),
+    )
     task = {
-        "id": spec["id"],
+        "schema": "v2",
+        "task_id": spec["task_id"],
         "level": spec["level"],
-        "room": spec["room"],
         "scene": spec["scene"],
-        "text": spec["text"],
+        "room": spec["room"],
         "target_type": spec["target_type"],
         "conditions": spec["conditions"],
-        "open_surfaces": spec["open_surfaces"],
-        "closed_containers": spec["closed_containers"],
-        "near_threshold_m": spec["near_threshold_m"],
-        "spawn": {
-            "randomSeed": spawn["randomSeed"],
-            "numDuplicatesOfType": spawn["numDuplicatesOfType"],
-            "excludedReceptacleTypes": spawn["excludedReceptacleTypes"],
-            "numPlacementAttempts": spawn["numPlacementAttempts"],
+        "instruction": spec["instruction"],
+        "fixed_questions": spec["fixed_questions"],
+        "target_id": labeled["target_id"],
+        "distractors": labeled["distractors"],
+        "setup": {
+            "object_poses": poses,
+            "state_actions": actions,
+            "removed_ids": removed,
+            "lights_off": lights_off,
+            "spawn": spawn,
         },
-        "state_actions": [{"objectName": act["objectName"], "action": act["action"]} for act in actions],
-        "object_poses": poses,
-        "instances": labeled,
-        "lights": lights,
-        "agent": agent,
+        "start_pose": start,
+        "candidate_poses": candidate_poses,
+        "max_steps": spec["max_steps"],
+        "seed": int(seed),
     }
-    check_roles(controller.last_event.metadata["objects"], task)
+    check_roles(controller.last_event.metadata["objects"], task, vocab)
     return task
 
 
-def realize(controller, spec, rng, max_retries):
-    """Try up to max_retries seeds. Returns (task or None, retries, last_error)."""
-    retries = 0
+def _layout_on_surfaces(assigned, conditions, objects, on_surfaces):
+    """Place each role on the receptacle the condition requires, then apply spatial offsets."""
+    wanted = dict(object_conditions(conditions))
+    support = next(((index, cond) for index, cond in wanted.items() if cond["dim"] == "support"), None)
+    spatial = next(((index, cond) for index, cond in wanted.items() if cond["dim"] == "spatial"), None)
+    refs = _objects_of_type(objects, spatial[1]["ref_type"]) if spatial else []
+    if spatial and not refs:
+        raise RoleError(f"no {spatial[1]['ref_type']} to stand next to")
+    positions = {}
+    for index, obj in assigned:
+        host = None
+        if support and (index != support[0]):
+            host = _receptacle(objects, support[1]["receptacle"], set())
+        elif support and support[1]["rel"] == "on":
+            for kind in on_surfaces:
+                if kind == support[1]["receptacle"]:
+                    continue
+                host = _receptacle(objects, kind, set())
+                if host:
+                    break
+        elif support and support[1]["rel"] == "in":
+            for kind in on_surfaces:
+                host = _receptacle(objects, kind, set())
+                if host:
+                    break
+        else:
+            for kind in on_surfaces:
+                host = _receptacle(objects, kind, set())
+                if host:
+                    break
+        if host is None:
+            raise RoleError("no receptacle for placement")
+        base = _shift(_top_center(host), 0.05 * len(positions), 0.0)
+        if spatial:
+            if index == spatial[0]:
+                pos = _place_far(refs, base["y"])
+            else:
+                pos = _place_near(refs, base["y"])
+            if pos is None:
+                raise RoleError("no spatial position outside the ambiguity band")
+            base = pos
+        else:
+            base = _shift(base, 0.04 * len(positions), 0.0)
+        positions[obj["objectId"]] = base
+    return positions
+
+
+def realize(controller, spec, rng, max_retries, vocab, feas):
     last = ""
+    retries = 0
     for _ in range(max_retries):
         seed = rng.randrange(1, 2 ** 31 - 1)
         try:
-            return try_once(controller, spec, seed, rng), retries, ""
+            return try_once(controller, spec, seed, rng, vocab, feas), retries, ""
         except RoleError as exc:
             retries += 1
             last = str(exc)
-            # A new seed only reshuffles. It cannot delete objects already in the scene.
-            if "already has" in last:
-                break
     return None, retries, last
 
 
-def write_summary(path, tasks, per_level, seed, retries, dropped, drop_notes):
-    by_level_room = Counter((task["level"], task["room"]) for task in tasks)
-    by_target = Counter(task["target_type"] for task in tasks)
-    by_condition = Counter()
-    for task in tasks:
-        cond = task["conditions"]
-        if cond.get("state"):
-            by_condition["state"] += 1
-        if cond.get("placement"):
-            by_condition["placement"] += 1
-        if cond.get("next_to"):
-            by_condition["next_to"] += 1
-        if cond.get("lights_off"):
-            by_condition["lights_off"] += 1
-    lines = [
-        "# Task generation summary",
-        "",
-        f"Seed {seed}. Requested {per_level} tasks per level. Wrote {len(tasks)}.",
-        f"Retries (failed scene attempts): {retries}.",
-        f"Dropped task specs (abandoned after the retry cap, then replaced or left empty): {dropped}.",
-        "",
-        "## Level by room",
-        "",
-        "| Level | kitchen | bedroom | living | bathroom | total |",
-        "| --- | ---: | ---: | ---: | ---: | ---: |",
-    ]
-    for level in LEVELS:
-        cells = [by_level_room[(level, room)] for room in ROOM_ORDER]
-        lines.append(f"| {level} | {cells[0]} | {cells[1]} | {cells[2]} | {cells[3]} | {sum(cells)} |")
-    lines += ["", "## Condition type", "", "| Condition | Tasks |", "| --- | ---: |"]
-    for name in ("state", "placement", "next_to", "lights_off"):
-        lines.append(f"| {name} | {by_condition[name]} |")
-    lines += ["", "## Target type", "", "| Target | Tasks |", "| --- | ---: |"]
-    for name, count in sorted(by_target.items()):
-        lines.append(f"| {name} | {count} |")
-    if drop_notes:
-        lines += ["", "## Why specs were dropped", ""]
-        for note, count in sorted(drop_notes.items(), key=lambda item: -item[1]):
-            lines.append(f"- {count}: {note}")
-    lines.append("")
-    path.write_text("\n".join(lines))
-
-
-def generate(args, vocab):
-    from load_task import make_controller
-
+def generate(args, vocab, feas):
     quotas = room_quotas(args.per_level, vocab)
     rng = random.Random(args.seed)
     controller = make_controller(platform=args.platform, width=args.width, height=args.height)
     tasks = []
-    retries = 0
     dropped = 0
     drop_notes = Counter()
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     try:
-        for level in LEVELS:
+        for level in (1, 2, 3, 4):
             counts = {room: 0 for room in ROOM_ORDER}
             for room in ROOM_ORDER:
                 while counts[room] < quotas[room]:
-                    spec = sample_spec(rng, level, room, vocab)
-                    spec["id"] = f"{level}-{room}-{counts[room]:02d}"
-                    task, used, last = realize(controller, spec, rng, args.max_retries)
-                    retries += used
+                    spec = sample_spec(rng, level, room, vocab, feas)
+                    spec["task_id"] = f"L{level}-{room}-{counts[room]:02d}"
+                    task, used, last = realize(controller, spec, rng, args.max_retries, vocab, feas)
                     if task is None:
                         dropped += 1
                         drop_notes[last or "unknown"] += 1
-                        print(f"drop {spec['id']} after {used} tries: {last}", flush=True)
+                        print(f"drop {spec['task_id']} after {used} tries: {last}", flush=True)
                         if dropped > args.max_drops:
                             raise SystemExit(f"stopped after {dropped} dropped specs")
                         continue
                     tasks.append(task)
                     counts[room] += 1
-                    print(f"ok {task['id']} {task['scene']} retries_this_spec={used} {task['text']}", flush=True)
+                    print(f"ok {task['task_id']} {task['scene']} {task['instruction']}", flush=True)
     finally:
         controller.stop()
     with out.open("w") as handle:
         for task in tasks:
             handle.write(json.dumps(task) + "\n")
-    summary = out.with_name(out.stem + "_summary.md")
-    write_summary(summary, tasks, args.per_level, args.seed, retries, dropped, drop_notes)
-    print(f"wrote {out} ({len(tasks)} tasks) and {summary}", flush=True)
-    if len(tasks) != args.per_level * len(LEVELS):
-        raise SystemExit(f"incomplete: {len(tasks)} tasks, wanted {args.per_level * len(LEVELS)}")
+    print(f"wrote {out} ({len(tasks)} tasks)", flush=True)
+    if len(tasks) != args.per_level * 4:
+        raise SystemExit(f"incomplete: {len(tasks)} tasks, wanted {args.per_level * 4}")
 
 
-def dry_run(args, vocab):
-    offline_checks(vocab)
+def dry_run(args, vocab, feas):
     rng = random.Random(args.seed)
-    quotas = room_quotas(args.per_level, vocab)
-    printed = 0
-    for level in LEVELS:
-        for room in ROOM_ORDER:
-            spec = sample_spec(rng, level, room, vocab)
-            spec["id"] = f"{level}-{room}-dry"
-            spec["copies"] = needed_copies(spec["conditions"])
-            print(json.dumps({
-                "id": spec["id"],
-                "level": level,
-                "room": room,
-                "scene": spec["scene"],
-                "target_type": spec["target_type"],
-                "text": spec["text"],
-                "conditions": spec["conditions"],
-                "copies": spec["copies"],
-                "room_quota": quotas[room],
-            }))
-            printed += 1
-            if printed >= args.dry_run:
-                return
+    for index in range(args.dry_run):
+        level = (index % 4) + 1
+        room = ROOM_ORDER[(index // 4) % 4]
+        spec = sample_spec(rng, level, room, vocab, feas)
+        print(json.dumps({
+            "level": spec["level"],
+            "room": spec["room"],
+            "target_type": spec["target_type"],
+            "conditions": spec["conditions"],
+            "instruction": spec["instruction"],
+            "fixed_questions": spec["fixed_questions"],
+        }))
 
 
-def verify(args):
-    from load_task import load_task, make_controller
+def verify(args, vocab):
+    from load_task import load_task
 
     path = Path(args.verify)
     tasks = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
@@ -520,131 +813,44 @@ def verify(args):
     controller = make_controller(scene=tasks[0]["scene"], platform=args.platform, width=args.width, height=args.height)
     try:
         for index, task in enumerate(tasks, start=1):
-            load_task(controller, task)
-            print(f"ok {index}/{len(tasks)} {task['id']}", flush=True)
+            load_task(controller, task, vocab)
+            print(f"ok {index}/{len(tasks)} {task['task_id']}", flush=True)
     finally:
         controller.stop()
 
 
-def offline_checks(vocab):
-    quotas = room_quotas(50, vocab)
-    assert quotas == {"kitchen": 15, "bedroom": 15, "living": 10, "bathroom": 10}
-    conditions = {
-        "state": {"property": "isOpen", "value": True, "text": "open"},
-        "placement": "Desk",
-        "next_to": "DeskLamp",
-        "lights_off": False,
-    }
-    text = task_text("bedroom", "Laptop", conditions, vocab)
-    assert text == "Find an open laptop on the desk next to the desk lamp in the bedroom.", text
-    mug_on = {
-        "objectType": "Mug", "objectId": "mug-a", "name": "mug-a",
-        "position": {"x": 0, "y": 1, "z": 0}, "rotation": {"x": 0, "y": 0, "z": 0},
-        "parentReceptacles": ["counter"], "visible": False,
-        "isOpen": False, "isSliced": False, "isDirty": False, "isToggled": False,
-    }
-    mug_off = dict(mug_on, objectId="mug-b", name="mug-b", parentReceptacles=["table"],
-                   position={"x": 2, "y": 1, "z": 0})
-    counter = {"objectType": "CounterTop", "objectId": "counter", "name": "counter", "isOpen": True,
-               "position": {"x": 0, "y": 0.9, "z": 0}}
-    table = {"objectType": "DiningTable", "objectId": "table", "name": "table", "isOpen": True,
-             "position": {"x": 2, "y": 0.8, "z": 0}}
-    task = {
-        "id": "test",
-        "target_type": "Mug",
-        "open_surfaces": ["CounterTop", "DiningTable"],
-        "closed_containers": ["Fridge", "Cabinet", "Drawer", "Microwave", "Box", "Safe"],
-        "near_threshold_m": 0.6,
-        "conditions": {"state": None, "placement": "CounterTop", "next_to": None, "lights_off": False},
-    }
-    labeled = check_roles([mug_on, mug_off, counter, table], task)
-    assert [item["role"] for item in labeled] == ["target", "distractor_for_placement"]
-    try:
-        check_roles([mug_on, dict(mug_on, objectId="mug-c", name="mug-c"), counter], task)
-        raise AssertionError("two mugs on the counter should fail")
-    except RoleError:
-        pass
-    laptop_open = dict(mug_on, objectType="Laptop", objectId="lap-a", name="lap-a", isOpen=True,
-                       parentReceptacles=["desk"])
-    laptop_shut = dict(laptop_open, objectId="lap-b", name="lap-b", isOpen=False,
-                       position={"x": 0.3, "y": 1, "z": 0})
-    desk = {"objectType": "Desk", "objectId": "desk", "name": "desk", "isOpen": True,
-            "position": {"x": 0, "y": 0.7, "z": 0}}
-    state_task = {
-        "id": "test-state",
-        "target_type": "Laptop",
-        "open_surfaces": ["Desk"],
-        "closed_containers": task["closed_containers"],
-        "near_threshold_m": 0.6,
-        "conditions": {
-            "state": {"property": "isOpen", "value": True, "text": "open"},
-            "placement": None,
-            "next_to": None,
-            "lights_off": False,
-        },
-    }
-    labeled = check_roles([laptop_open, laptop_shut, desk], state_task)
-    assert [item["role"] for item in labeled] == ["target", "distractor_for_state"]
-    lamp = {"objectType": "DeskLamp", "objectId": "lamp", "name": "lamp", "isOpen": False,
-            "position": {"x": 0, "y": 1, "z": 0}}
-    shelf = {"objectType": "Shelf", "objectId": "shelf", "name": "shelf", "isOpen": True,
-             "position": {"x": 0, "y": 1, "z": 0}}
-    def lap(oid, x, parent, is_open):
-        return dict(laptop_open, objectId=oid, name=oid, isOpen=is_open, parentReceptacles=[parent],
-                    position={"x": x, "y": 1, "z": 0})
-    four = {
-        "id": "test-l4",
-        "target_type": "Laptop",
-        "open_surfaces": ["Desk", "Shelf"],
-        "closed_containers": task["closed_containers"],
-        "near_threshold_m": 0.6,
-        "conditions": {
-            "state": {"property": "isOpen", "value": True, "text": "open"},
-            "placement": "Desk",
-            "next_to": "DeskLamp",
-            "lights_off": False,
-        },
-    }
-    labeled = check_roles([
-        lap("t", 0.1, "desk", True),
-        lap("s", 0.2, "desk", False),
-        lap("p", 0.1, "shelf", True),
-        lap("n", 3.0, "desk", True),
-        desk, lamp, shelf,
-    ], four)
-    assert [item["role"] for item in labeled] == [
-        "target", "distractor_for_state", "distractor_for_placement", "distractor_for_next_to"
-    ]
-
-
 def parse_args():
-    parser = argparse.ArgumentParser(description="Generate or verify AI2-THOR conditional search tasks.")
-    parser.add_argument("--per-level", type=int, default=50)
+    parser = argparse.ArgumentParser(description="Generate or verify v2 AI2-THOR conditional search tasks.")
+    parser.add_argument("--per-level", type=int, default=20)
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--out", default="tasks_v1.jsonl")
+    parser.add_argument("--out", default="tasks_v2.jsonl")
     parser.add_argument("--vocab", default=str(Path(__file__).with_name("vocab.yaml")))
+    parser.add_argument("--feasibility", default="", help="feasibility.json from the probe. Required except for --dry-run.")
     parser.add_argument("--max-retries", type=int, default=30)
     parser.add_argument("--max-drops", type=int, default=200)
     parser.add_argument("--platform", default=None, help="AI2-THOR platform. Default: CloudRendering.")
-    parser.add_argument("--width", type=int, default=300)
-    parser.add_argument("--height", type=int, default=300)
+    parser.add_argument("--width", type=int, default=512)
+    parser.add_argument("--height", type=int, default=512)
     parser.add_argument("--dry-run", type=int, default=0, metavar="N",
-                        help="Print N sampled tasks and exit. Does not start AI2-THOR.")
+                        help="Print N sampled task specs and exit. Does not start AI2-THOR.")
     parser.add_argument("--verify", default="", metavar="FILE",
-                        help="Load every task in FILE and re-check its roles.")
+                        help="Restore every v2 task in FILE and re-check it.")
     return parser.parse_args()
 
 
 def main():
     args = parse_args()
-    vocab = load_vocab(args.vocab)
+    vocab = load_named_vocab(args.vocab)
     if args.dry_run:
-        dry_run(args, vocab)
+        feas_path = args.feasibility or str(default_fixture())
+        dry_run(args, vocab, load_feasibility(feas_path))
         return
     if args.verify:
-        verify(args)
+        verify(args, vocab)
         return
-    generate(args, vocab)
+    if not args.feasibility:
+        raise SystemExit("--feasibility is required")
+    generate(args, vocab, load_feasibility(args.feasibility))
 
 
 if __name__ == "__main__":

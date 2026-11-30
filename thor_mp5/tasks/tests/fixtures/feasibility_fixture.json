@@ -1,0 +1,97 @@
+{
+  "attribute": {
+    "FloorPlan1": {
+      "Bread": {"instances": [["Metal"], ["Metal"], ["Metal"], ["Metal"], ["Plastic"]], "duplicates_differ": true},
+      "Pan": {"instances": [["Metal"], ["Metal"], ["Metal"], ["Metal"], ["Ceramic"]], "duplicates_differ": true},
+      "Mug": {"instances": [["Ceramic"], ["Ceramic"], ["Ceramic"], ["Ceramic"], ["Metal"]], "duplicates_differ": false},
+      "Bowl": {"instances": [["Ceramic"], ["Ceramic"], ["Ceramic"], ["Ceramic"], ["Metal"]], "duplicates_differ": false},
+      "Apple": {"instances": [["Food"], ["Food"], ["Food"], ["Food"], ["Plastic"]], "duplicates_differ": false},
+      "Tomato": {"instances": [["Food"], ["Food"], ["Food"], ["Food"], ["Plastic"]], "duplicates_differ": false},
+      "SoapBottle": {"instances": [["Plastic"], ["Plastic"], ["Plastic"], ["Plastic"], ["Metal"]], "duplicates_differ": false}
+    },
+    "FloorPlan201": {
+      "Laptop": {"instances": [["Metal"], ["Metal"], ["Metal"], ["Metal"], ["Plastic"]], "duplicates_differ": true},
+      "RemoteControl": {"instances": [["Plastic"], ["Plastic"], ["Plastic"], ["Plastic"], ["Metal"]], "duplicates_differ": false},
+      "KeyChain": {"instances": [["Metal"], ["Metal"], ["Metal"], ["Metal"], ["Plastic"]], "duplicates_differ": false},
+      "Box": {"instances": [["Cardboard"], ["Cardboard"], ["Cardboard"], ["Cardboard"], ["Metal"]], "duplicates_differ": false}
+    },
+    "FloorPlan301": {
+      "Laptop": {"instances": [["Metal"], ["Metal"], ["Metal"], ["Metal"], ["Plastic"]], "duplicates_differ": true},
+      "Book": {"instances": [["Paper"], ["Paper"], ["Paper"], ["Paper"], ["Fabric"]], "duplicates_differ": true},
+      "CellPhone": {"instances": [["Metal"], ["Metal"], ["Metal"], ["Metal"], ["Plastic"]], "duplicates_differ": true},
+      "AlarmClock": {"instances": [["Metal"], ["Metal"], ["Metal"], ["Metal"], ["Plastic"]], "duplicates_differ": false},
+      "KeyChain": {"instances": [["Metal"], ["Metal"], ["Metal"], ["Metal"], ["Plastic"]], "duplicates_differ": false}
+    },
+    "FloorPlan401": {
+      "SoapBottle": {"instances": [["Plastic"], ["Plastic"], ["Plastic"], ["Plastic"], ["Metal"]], "duplicates_differ": false},
+      "SoapBar": {"instances": [["Plastic"], ["Plastic"], ["Plastic"], ["Plastic"], ["Metal"]], "duplicates_differ": false},
+      "SprayBottle": {"instances": [["Plastic"], ["Plastic"], ["Plastic"], ["Plastic"], ["Metal"]], "duplicates_differ": false},
+      "ToiletPaper": {"instances": [["Paper"], ["Paper"], ["Paper"], ["Paper"], ["Plastic"]], "duplicates_differ": false}
+    }
+  },
+  "containment": {
+    "FloorPlan1": {
+      "Bread": {"Bowl": true, "Pot": true, "SinkBasin": false},
+      "Pan": {"Bowl": false, "Pot": true, "SinkBasin": false},
+      "Mug": {"Bowl": true, "Pot": false, "SinkBasin": true},
+      "Bowl": {"Bowl": false, "Pot": true, "SinkBasin": true},
+      "Apple": {"Bowl": true, "Pot": true, "SinkBasin": true},
+      "Tomato": {"Bowl": true, "Pot": true, "SinkBasin": false},
+      "SoapBottle": {"Bowl": true, "Pot": false, "SinkBasin": true}
+    },
+    "FloorPlan201": {
+      "Laptop": {"Bowl": false, "Pot": false, "SinkBasin": false},
+      "RemoteControl": {"Bowl": true, "Pot": false, "SinkBasin": false},
+      "KeyChain": {"Bowl": true, "Pot": false, "SinkBasin": false},
+      "Box": {"Bowl": false, "Pot": false, "SinkBasin": false}
+    },
+    "FloorPlan301": {
+      "Laptop": {"Bowl": false, "Pot": false, "SinkBasin": false},
+      "Book": {"Bowl": false, "Pot": false, "SinkBasin": false},
+      "CellPhone": {"Bowl": true, "Pot": false, "SinkBasin": false},
+      "AlarmClock": {"Bowl": false, "Pot": false, "SinkBasin": false},
+      "KeyChain": {"Bowl": true, "Pot": false, "SinkBasin": false}
+    },
+    "FloorPlan401": {
+      "SoapBottle": {"Bowl": true, "Pot": false, "SinkBasin": true},
+      "SoapBar": {"Bowl": true, "Pot": false, "SinkBasin": true},
+      "SprayBottle": {"Bowl": true, "Pot": false, "SinkBasin": true},
+      "ToiletPaper": {"Bowl": false, "Pot": false, "SinkBasin": false}
+    }
+  },
+  "spatial": {
+    "FloorPlan1": {
+      "Bread": ["CoffeeMachine", "Toaster"],
+      "Pan": ["StoveBurner", "CoffeeMachine"],
+      "Mug": ["CoffeeMachine", "Toaster"],
+      "Bowl": ["CoffeeMachine", "Toaster"],
+      "Apple": ["CoffeeMachine", "Toaster"],
+      "Tomato": ["CoffeeMachine", "Toaster"],
+      "SoapBottle": ["CoffeeMachine", "Toaster"]
+    },
+    "FloorPlan201": {
+      "Laptop": ["Television", "FloorLamp"],
+      "RemoteControl": ["Television", "FloorLamp"],
+      "KeyChain": ["Television", "FloorLamp"],
+      "Box": ["Television", "FloorLamp"]
+    },
+    "FloorPlan301": {
+      "Laptop": ["DeskLamp", "Pillow"],
+      "Book": ["DeskLamp", "Pillow"],
+      "CellPhone": ["DeskLamp", "Pillow"],
+      "AlarmClock": ["DeskLamp", "Pillow"],
+      "KeyChain": ["DeskLamp", "Pillow"]
+    },
+    "FloorPlan401": {
+      "SoapBottle": ["Sink", "Toilet"],
+      "SoapBar": ["Sink", "Toilet"],
+      "SprayBottle": ["Sink", "Toilet"],
+      "ToiletPaper": ["Sink", "Toilet"]
+    }
+  },
+  "actions": {
+    "RemoveFromScene": {"ok": true, "error": ""},
+    "PlaceObjectAtPoint": {"ok": true, "error": ""}
+  },
+  "scenes_done": ["FloorPlan1", "FloorPlan201", "FloorPlan301", "FloorPlan401"]
+}
