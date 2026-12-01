@@ -1,6 +1,8 @@
 {
   "version": 1,
-  "coverage": "wood tier only; simulator-validated, not Minecraft-validated",
+  "minecraft_version": "1.11.2",
+  "coverage": "Recursive dependency closure of all 25 paper process benchmarks plus repository goals; offline knowledge validation only.",
+  "source_lock": "sources.lock.json",
   "records": {
     "wood": {
       "kind": "mine",
@@ -10,7 +12,22 @@
       "tool": null,
       "platform": null,
       "enabled": true,
-      "source": "Local WoodWorld simulator contract; real MineDojo behavior pending validation"
+      "source": "minecraft-data 1.11.2 blocks (inherited 1.11); MineDojo block/item registry; Optimus graph tool tiers independently corroborated",
+      "block": "log",
+      "valid_tools": [],
+      "conditions": [
+        "Normal drops without Silk Touch or Fortune; quantities are desired collected items.",
+        "Locate the target block before mining; availability is world-dependent."
+      ],
+      "provenance": [
+        "minecraft-data/data/pc/1.11/blocks.json",
+        "minedojo/minedojo/sim/mc_meta/mc_constants.json"
+      ],
+      "execution_status": "simulator_validated",
+      "drop_range_per_block": {
+        "min": 1,
+        "max": 1
+      }
     },
     "planks": {
       "kind": "craft",
@@ -22,7 +39,12 @@
       "tool": null,
       "platform": null,
       "enabled": true,
-      "source": "Local WoodWorld simulator and existing wood task; not author-released Knowledge Memory"
+      "source": "Optimus recipes/oak_planks.json; corroborated MineDojo mc_constants; minecraft-data 1.11.2 recipes (inherited 1.11)",
+      "provenance": [
+        "optimus/src/optimus1/helper/recipes/oak_planks.json",
+        "minedojo/minedojo/sim/mc_meta/mc_constants.json"
+      ],
+      "execution_status": "real_game_unverified"
     },
     "stick": {
       "kind": "craft",
@@ -34,7 +56,12 @@
       "tool": null,
       "platform": null,
       "enabled": true,
-      "source": "Local WoodWorld simulator and existing wood task; not author-released Knowledge Memory"
+      "source": "Optimus recipes/stick.json; corroborated MineDojo mc_constants; minecraft-data 1.11.2 recipes (inherited 1.11)",
+      "provenance": [
+        "optimus/src/optimus1/helper/recipes/stick.json",
+        "minedojo/minedojo/sim/mc_meta/mc_constants.json"
+      ],
+      "execution_status": "real_game_unverified"
     },
     "crafting table": {
       "kind": "craft",
@@ -46,7 +73,12 @@
       "tool": null,
       "platform": null,
       "enabled": true,
-      "source": "Local WoodWorld simulator and existing wood task; not author-released Knowledge Memory"
+      "source": "Optimus recipes/crafting_table.json; corroborated MineDojo mc_constants; minecraft-data 1.11.2 recipes (inherited 1.11)",
+      "provenance": [
+        "optimus/src/optimus1/helper/recipes/crafting_table.json",
+        "minedojo/minedojo/sim/mc_meta/mc_constants.json"
+      ],
+      "execution_status": "real_game_unverified"
     },
     "wooden pickaxe": {
       "kind": "craft",
@@ -59,7 +91,503 @@
       "tool": null,
       "platform": "crafting table",
       "enabled": true,
-      "source": "Local WoodWorld simulator and existing wood task; not author-released Knowledge Memory"
+      "source": "Optimus recipes/wooden_pickaxe.json; corroborated MineDojo mc_constants; minecraft-data 1.11.2 recipes (inherited 1.11)",
+      "provenance": [
+        "optimus/src/optimus1/helper/recipes/wooden_pickaxe.json",
+        "minedojo/minedojo/sim/mc_meta/mc_constants.json"
+      ],
+      "execution_status": "real_game_unverified"
+    },
+    "cobblestone": {
+      "kind": "mine",
+      "output_item": "cobblestone",
+      "output_count": 1,
+      "material": null,
+      "tool": "wooden pickaxe",
+      "platform": null,
+      "enabled": true,
+      "source": "minecraft-data 1.11.2 blocks (inherited 1.11); MineDojo block/item registry; Optimus graph tool tiers independently corroborated",
+      "block": "stone",
+      "valid_tools": [
+        "iron pickaxe",
+        "wooden pickaxe",
+        "stone pickaxe",
+        "diamond pickaxe",
+        "golden pickaxe"
+      ],
+      "conditions": [
+        "Normal drops without Silk Touch or Fortune; quantities are desired collected items.",
+        "Locate the target block before mining; availability is world-dependent."
+      ],
+      "provenance": [
+        "minecraft-data/data/pc/1.11/blocks.json",
+        "minedojo/minedojo/sim/mc_meta/mc_constants.json"
+      ],
+      "execution_status": "real_game_unverified",
+      "drop_range_per_block": {
+        "min": 1,
+        "max": 1
+      }
+    },
+    "stone pickaxe": {
+      "kind": "craft",
+      "output_item": "stone pickaxe",
+      "output_count": 1,
+      "material": {
+        "cobblestone": 3,
+        "stick": 2
+      },
+      "tool": null,
+      "platform": "crafting table",
+      "enabled": true,
+      "source": "Optimus recipes/stone_pickaxe.json; corroborated MineDojo mc_constants; minecraft-data 1.11.2 recipes (inherited 1.11)",
+      "provenance": [
+        "optimus/src/optimus1/helper/recipes/stone_pickaxe.json",
+        "minedojo/minedojo/sim/mc_meta/mc_constants.json"
+      ],
+      "execution_status": "real_game_unverified"
+    },
+    "iron ore": {
+      "kind": "mine",
+      "output_item": "iron ore",
+      "output_count": 1,
+      "material": null,
+      "tool": "stone pickaxe",
+      "platform": null,
+      "enabled": true,
+      "source": "minecraft-data 1.11.2 blocks (inherited 1.11); MineDojo block/item registry; Optimus graph tool tiers independently corroborated",
+      "block": "iron ore",
+      "valid_tools": [
+        "iron pickaxe",
+        "stone pickaxe",
+        "diamond pickaxe"
+      ],
+      "conditions": [
+        "Normal drops without Silk Touch or Fortune; quantities are desired collected items.",
+        "Locate the target block before mining; availability is world-dependent."
+      ],
+      "provenance": [
+        "minecraft-data/data/pc/1.11/blocks.json",
+        "minedojo/minedojo/sim/mc_meta/mc_constants.json"
+      ],
+      "execution_status": "real_game_unverified",
+      "drop_range_per_block": {
+        "min": 1,
+        "max": 1
+      },
+      "location": {
+        "min_y": 0,
+        "max_y_exclusive": 64,
+        "settings_fields": "avq$a.ak / al",
+        "dimension": "overworld",
+        "source": "version_facts.json; pinned Minecraft 1.11.2 client",
+        "limitation": "avq$b maps coal/iron/redstone/diamond MinHeight/MaxHeight JSON properties to these fields; avq$a defaults supply values. aki ore generator samples min + nextInt(max-min). Default overworld generation anchors, not guaranteed ore locations or exact vein extents; customized worlds can override them."
+      }
+    },
+    "furnace": {
+      "kind": "craft",
+      "output_item": "furnace",
+      "output_count": 1,
+      "material": {
+        "cobblestone": 8
+      },
+      "tool": null,
+      "platform": "crafting table",
+      "enabled": true,
+      "source": "Optimus recipes/furnace.json; corroborated MineDojo mc_constants; minecraft-data 1.11.2 recipes (inherited 1.11)",
+      "provenance": [
+        "optimus/src/optimus1/helper/recipes/furnace.json",
+        "minedojo/minedojo/sim/mc_meta/mc_constants.json"
+      ],
+      "execution_status": "real_game_unverified"
+    },
+    "coal": {
+      "kind": "mine",
+      "output_item": "coal",
+      "output_count": 1,
+      "material": null,
+      "tool": "wooden pickaxe",
+      "platform": null,
+      "enabled": true,
+      "source": "minecraft-data 1.11.2 blocks (inherited 1.11); MineDojo block/item registry; Optimus graph tool tiers independently corroborated",
+      "block": "coal ore",
+      "valid_tools": [
+        "iron pickaxe",
+        "wooden pickaxe",
+        "stone pickaxe",
+        "diamond pickaxe",
+        "golden pickaxe"
+      ],
+      "conditions": [
+        "Normal drops without Silk Touch or Fortune; quantities are desired collected items.",
+        "Locate the target block before mining; availability is world-dependent."
+      ],
+      "provenance": [
+        "minecraft-data/data/pc/1.11/blocks.json",
+        "minedojo/minedojo/sim/mc_meta/mc_constants.json"
+      ],
+      "execution_status": "real_game_unverified",
+      "drop_range_per_block": {
+        "min": 1,
+        "max": 1
+      },
+      "location": {
+        "min_y": 0,
+        "max_y_exclusive": 128,
+        "settings_fields": "avq$a.ag / ah",
+        "dimension": "overworld",
+        "source": "version_facts.json; pinned Minecraft 1.11.2 client",
+        "limitation": "avq$b maps coal/iron/redstone/diamond MinHeight/MaxHeight JSON properties to these fields; avq$a defaults supply values. aki ore generator samples min + nextInt(max-min). Default overworld generation anchors, not guaranteed ore locations or exact vein extents; customized worlds can override them."
+      }
+    },
+    "iron ingot": {
+      "kind": "craft",
+      "output_item": "iron ingot",
+      "output_count": 1,
+      "material": {
+        "iron ore": 1
+      },
+      "tool": null,
+      "platform": "furnace",
+      "enabled": true,
+      "source": "Optimus recipes/iron_ingot.json; corroborated MineDojo mc_constants",
+      "provenance": [
+        "optimus/src/optimus1/helper/recipes/iron_ingot.json",
+        "minedojo/minedojo/sim/mc_meta/mc_constants.json"
+      ],
+      "execution_status": "real_game_unverified",
+      "processing": "smelting",
+      "fuel": {
+        "item": "coal",
+        "items_per_unit": 8,
+        "policy": "Reserve ceil(output/8) coal separately for each subgoal; do not credit leftover heat.",
+        "source": "Minecraft 1.11.2 client asn.a(afj): 200 ticks; asn fuel afl.k: 1600 ticks; afl.k = coal; MineDojo CraftingHelper fuel cache."
+      },
+      "conditions": [
+        "Place furnace nearby; MP5 action_craft retrieves it using a stone pickaxe.",
+        "MineDojo can burn other inventory fuel first; this accounting is a coal-reservation model, not an exact runtime inventory prediction."
+      ]
+    },
+    "iron pickaxe": {
+      "kind": "craft",
+      "output_item": "iron pickaxe",
+      "output_count": 1,
+      "material": {
+        "iron ingot": 3,
+        "stick": 2
+      },
+      "tool": null,
+      "platform": "crafting table",
+      "enabled": true,
+      "source": "Optimus recipes/iron_pickaxe.json; corroborated MineDojo mc_constants; minecraft-data 1.11.2 recipes (inherited 1.11)",
+      "provenance": [
+        "optimus/src/optimus1/helper/recipes/iron_pickaxe.json",
+        "minedojo/minedojo/sim/mc_meta/mc_constants.json"
+      ],
+      "execution_status": "real_game_unverified"
+    },
+    "diamond": {
+      "kind": "mine",
+      "output_item": "diamond",
+      "output_count": 1,
+      "material": null,
+      "tool": "iron pickaxe",
+      "platform": null,
+      "enabled": true,
+      "source": "minecraft-data 1.11.2 blocks (inherited 1.11); MineDojo block/item registry; Optimus graph tool tiers independently corroborated",
+      "block": "diamond ore",
+      "valid_tools": [
+        "iron pickaxe",
+        "diamond pickaxe"
+      ],
+      "conditions": [
+        "Normal drops without Silk Touch or Fortune; quantities are desired collected items.",
+        "Locate the target block before mining; availability is world-dependent."
+      ],
+      "provenance": [
+        "minecraft-data/data/pc/1.11/blocks.json",
+        "minedojo/minedojo/sim/mc_meta/mc_constants.json"
+      ],
+      "execution_status": "real_game_unverified",
+      "drop_range_per_block": {
+        "min": 1,
+        "max": 1
+      },
+      "location": {
+        "min_y": 0,
+        "max_y_exclusive": 16,
+        "settings_fields": "avq$a.aw / ax",
+        "dimension": "overworld",
+        "source": "version_facts.json; pinned Minecraft 1.11.2 client",
+        "limitation": "avq$b maps coal/iron/redstone/diamond MinHeight/MaxHeight JSON properties to these fields; avq$a defaults supply values. aki ore generator samples min + nextInt(max-min). Default overworld generation anchors, not guaranteed ore locations or exact vein extents; customized worlds can override them."
+      }
+    },
+    "sand": {
+      "kind": "mine",
+      "output_item": "sand",
+      "output_count": 1,
+      "material": null,
+      "tool": null,
+      "platform": null,
+      "enabled": true,
+      "source": "minecraft-data 1.11.2 blocks (inherited 1.11); MineDojo block/item registry; Optimus graph tool tiers independently corroborated",
+      "block": "sand",
+      "valid_tools": [],
+      "conditions": [
+        "Normal drops without Silk Touch or Fortune; quantities are desired collected items.",
+        "Locate the target block before mining; availability is world-dependent."
+      ],
+      "provenance": [
+        "minecraft-data/data/pc/1.11/blocks.json",
+        "minedojo/minedojo/sim/mc_meta/mc_constants.json"
+      ],
+      "execution_status": "real_game_unverified",
+      "drop_range_per_block": {
+        "min": 1,
+        "max": 1
+      }
+    },
+    "bowl": {
+      "kind": "craft",
+      "output_item": "bowl",
+      "output_count": 4,
+      "material": {
+        "planks": 3
+      },
+      "tool": null,
+      "platform": "crafting table",
+      "enabled": true,
+      "source": "Optimus recipes/bowl.json; corroborated MineDojo mc_constants; minecraft-data 1.11.2 recipes (inherited 1.11)",
+      "provenance": [
+        "optimus/src/optimus1/helper/recipes/bowl.json",
+        "minedojo/minedojo/sim/mc_meta/mc_constants.json"
+      ],
+      "execution_status": "real_game_unverified"
+    },
+    "boat": {
+      "kind": "craft",
+      "output_item": "boat",
+      "output_count": 1,
+      "material": {
+        "planks": 5
+      },
+      "tool": null,
+      "platform": "crafting table",
+      "enabled": true,
+      "source": "Optimus recipes/oak_boat.json; corroborated MineDojo mc_constants; minecraft-data 1.11.2 recipes (inherited 1.11)",
+      "provenance": [
+        "optimus/src/optimus1/helper/recipes/oak_boat.json",
+        "minedojo/minedojo/sim/mc_meta/mc_constants.json"
+      ],
+      "execution_status": "real_game_unverified"
+    },
+    "chest": {
+      "kind": "craft",
+      "output_item": "chest",
+      "output_count": 1,
+      "material": {
+        "planks": 8
+      },
+      "tool": null,
+      "platform": "crafting table",
+      "enabled": true,
+      "source": "Optimus recipes/chest.json; corroborated MineDojo mc_constants; minecraft-data 1.11.2 recipes (inherited 1.11)",
+      "provenance": [
+        "optimus/src/optimus1/helper/recipes/chest.json",
+        "minedojo/minedojo/sim/mc_meta/mc_constants.json"
+      ],
+      "execution_status": "real_game_unverified"
+    },
+    "wooden sword": {
+      "kind": "craft",
+      "output_item": "wooden sword",
+      "output_count": 1,
+      "material": {
+        "planks": 2,
+        "stick": 1
+      },
+      "tool": null,
+      "platform": "crafting table",
+      "enabled": true,
+      "source": "Optimus recipes/wooden_sword.json; corroborated MineDojo mc_constants; minecraft-data 1.11.2 recipes (inherited 1.11)",
+      "provenance": [
+        "optimus/src/optimus1/helper/recipes/wooden_sword.json",
+        "minedojo/minedojo/sim/mc_meta/mc_constants.json"
+      ],
+      "execution_status": "real_game_unverified"
+    },
+    "glass": {
+      "kind": "craft",
+      "output_item": "glass",
+      "output_count": 1,
+      "material": {
+        "sand": 1
+      },
+      "tool": null,
+      "platform": "furnace",
+      "enabled": true,
+      "source": "Optimus recipes/glass.json; corroborated MineDojo mc_constants",
+      "provenance": [
+        "optimus/src/optimus1/helper/recipes/glass.json",
+        "minedojo/minedojo/sim/mc_meta/mc_constants.json"
+      ],
+      "execution_status": "real_game_unverified",
+      "processing": "smelting",
+      "fuel": {
+        "item": "coal",
+        "items_per_unit": 8,
+        "policy": "Reserve ceil(output/8) coal separately for each subgoal; do not credit leftover heat.",
+        "source": "Minecraft 1.11.2 client asn.a(afj): 200 ticks; asn fuel afl.k: 1600 ticks; afl.k = coal; MineDojo CraftingHelper fuel cache."
+      },
+      "conditions": [
+        "Place furnace nearby; MP5 action_craft retrieves it using a stone pickaxe.",
+        "MineDojo can burn other inventory fuel first; this accounting is a coal-reservation model, not an exact runtime inventory prediction."
+      ]
+    },
+    "shield": {
+      "kind": "craft",
+      "output_item": "shield",
+      "output_count": 1,
+      "material": {
+        "planks": 6,
+        "iron ingot": 1
+      },
+      "tool": null,
+      "platform": "crafting table",
+      "enabled": true,
+      "source": "Optimus recipes/shield.json; corroborated MineDojo mc_constants; minecraft-data 1.11.2 recipes (inherited 1.11)",
+      "provenance": [
+        "optimus/src/optimus1/helper/recipes/shield.json",
+        "minedojo/minedojo/sim/mc_meta/mc_constants.json"
+      ],
+      "execution_status": "real_game_unverified"
+    },
+    "bucket": {
+      "kind": "craft",
+      "output_item": "bucket",
+      "output_count": 1,
+      "material": {
+        "iron ingot": 3
+      },
+      "tool": null,
+      "platform": "crafting table",
+      "enabled": true,
+      "source": "Optimus recipes/bucket.json; corroborated MineDojo mc_constants; minecraft-data 1.11.2 recipes (inherited 1.11)",
+      "provenance": [
+        "optimus/src/optimus1/helper/recipes/bucket.json",
+        "minedojo/minedojo/sim/mc_meta/mc_constants.json"
+      ],
+      "execution_status": "real_game_unverified"
+    },
+    "iron door": {
+      "kind": "craft",
+      "output_item": "iron door",
+      "output_count": 3,
+      "material": {
+        "iron ingot": 6
+      },
+      "tool": null,
+      "platform": "crafting table",
+      "enabled": true,
+      "source": "Optimus recipes/iron_door.json; corroborated MineDojo mc_constants; minecraft-data 1.11.2 recipes (inherited 1.11)",
+      "provenance": [
+        "optimus/src/optimus1/helper/recipes/iron_door.json",
+        "minedojo/minedojo/sim/mc_meta/mc_constants.json"
+      ],
+      "execution_status": "real_game_unverified"
+    },
+    "redstone": {
+      "kind": "mine",
+      "output_item": "redstone",
+      "output_count": 1,
+      "material": null,
+      "tool": "iron pickaxe",
+      "platform": null,
+      "enabled": true,
+      "source": "minecraft-data 1.11.2 blocks (inherited 1.11); MineDojo block/item registry; Optimus graph tool tiers independently corroborated",
+      "block": "redstone ore",
+      "valid_tools": [
+        "iron pickaxe",
+        "diamond pickaxe"
+      ],
+      "conditions": [
+        "Normal drops without Silk Touch or Fortune; quantities are desired collected items.",
+        "Locate the target block before mining; availability is world-dependent.",
+        "Mining quantity is desired collected items, NOT blocks broken; extra drops are not credited by the static validator."
+      ],
+      "provenance": [
+        "minecraft-data/data/pc/1.11/blocks.json",
+        "minedojo/minedojo/sim/mc_meta/mc_constants.json"
+      ],
+      "execution_status": "real_game_unverified",
+      "drop_range_per_block": {
+        "min": 4,
+        "max": 5
+      },
+      "location": {
+        "min_y": 0,
+        "max_y_exclusive": 16,
+        "settings_fields": "avq$a.as / at",
+        "dimension": "overworld",
+        "source": "version_facts.json; pinned Minecraft 1.11.2 client",
+        "limitation": "avq$b maps coal/iron/redstone/diamond MinHeight/MaxHeight JSON properties to these fields; avq$a defaults supply values. aki ore generator samples min + nextInt(max-min). Default overworld generation anchors, not guaranteed ore locations or exact vein extents; customized worlds can override them."
+      }
+    },
+    "compass": {
+      "kind": "craft",
+      "output_item": "compass",
+      "output_count": 1,
+      "material": {
+        "iron ingot": 4,
+        "redstone": 1
+      },
+      "tool": null,
+      "platform": "crafting table",
+      "enabled": true,
+      "source": "Optimus recipes/compass.json; corroborated MineDojo mc_constants; minecraft-data 1.11.2 recipes (inherited 1.11)",
+      "provenance": [
+        "optimus/src/optimus1/helper/recipes/compass.json",
+        "minedojo/minedojo/sim/mc_meta/mc_constants.json"
+      ],
+      "execution_status": "real_game_unverified"
+    },
+    "diamond pickaxe": {
+      "kind": "craft",
+      "output_item": "diamond pickaxe",
+      "output_count": 1,
+      "material": {
+        "diamond": 3,
+        "stick": 2
+      },
+      "tool": null,
+      "platform": "crafting table",
+      "enabled": true,
+      "source": "Optimus recipes/diamond_pickaxe.json; corroborated MineDojo mc_constants; minecraft-data 1.11.2 recipes (inherited 1.11)",
+      "provenance": [
+        "optimus/src/optimus1/helper/recipes/diamond_pickaxe.json",
+        "minedojo/minedojo/sim/mc_meta/mc_constants.json"
+      ],
+      "execution_status": "real_game_unverified"
+    },
+    "piston": {
+      "kind": "craft",
+      "output_item": "piston",
+      "output_count": 1,
+      "material": {
+        "planks": 3,
+        "cobblestone": 4,
+        "iron ingot": 1,
+        "redstone": 1
+      },
+      "tool": null,
+      "platform": "crafting table",
+      "enabled": true,
+      "source": "Optimus recipes/piston.json; corroborated MineDojo mc_constants; minecraft-data 1.11.2 recipes (inherited 1.11)",
+      "provenance": [
+        "optimus/src/optimus1/helper/recipes/piston.json",
+        "minedojo/minedojo/sim/mc_meta/mc_constants.json"
+      ],
+      "execution_status": "real_game_unverified"
     }
   }
 }
