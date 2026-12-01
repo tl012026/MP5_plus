@@ -90,8 +90,9 @@ class ParserTests(unittest.TestCase):
     def test_coverage_failure_before_api_call(self):
         with tempfile.TemporaryDirectory() as td, patch("llm_factory.create_chat_openai") as factory:
             out = Path(td) / "run"
+            # Must be an item absent from knowledge/process.json (diamond was added in 6cee72d).
             with self.assertRaises(KnowledgeGap):
-                parse_task("Obtain a diamond", {}, out, goals={"diamond": 1})
+                parse_task("Obtain an elytra", {}, out, goals={"elytra": 1})
             factory.assert_not_called()
             self.assertEqual(json.loads((out / "validation.json").read_text())["status"], "needs_knowledge")
             self.assertFalse((out / "process").exists())

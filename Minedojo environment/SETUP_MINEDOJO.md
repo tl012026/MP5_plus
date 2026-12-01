@@ -154,6 +154,7 @@ singularity exec $SCR/env/minedojo.sif bash -c '
 | `No module named minedojo.scripts` | pip build lacks scripts | use `validate_minedojo.py` in this folder |
 | `Could not find ...MixinGradle:dcfaf61` | jitpack artifact removed | step 4 |
 | build stuck at `Current status: N/1196` | asset download hangs | step 5 |
+| `Unable to find package java.lang in classpath or bootclasspath` on a later launch in the same interactive session | a Gradle daemon started by an earlier `singularity exec` outlives it and is reused after that image is unmounted | `export GRADLE_OPTS="-Dorg.gradle.daemon=false"` in `mp5_env.sh`; no daemon log is written then, and a failed build appears in MineDojo's `EOFError` |
 | job cancelled while idle | scheduler policy | submit a batch job with requeue; avoid long idle sessions |
 
 ## Known overhead

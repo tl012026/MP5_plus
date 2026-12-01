@@ -62,3 +62,13 @@ python3 -m minedreamer_bridge.simulate --demo pickaxe --remote   # whole wooden-
 ## Real run (not done yet)
 
 STEVE-1 runs in **MineRL 1.0 / Minecraft 1.16.5**, not in MineDojo 1.11.2. A real run needs the MineDreamer MineRL env, VPT + STEVE-1 + CVAE weights, and an Imaginator server. The server loads the 7B MLLM in fp32 on the GPU, so it needs a GPU with at least 40 GB. `backends.load_real_stack()` wires MineDreamer's own loaders, but it has not been run here. MP5's planner and patroller would then read the MineRL inventory through `instructions.mp5_inventory`.
+
+## Status (2026-12-01)
+
+Frozen and off the integration path; its tests still pass. Reasons:
+
+- Coverage: of MP5's actions, only `mine(wood)`, `dig_down`, and `craft(planks)` are in MineDreamer's evaluation. `find`, `move_to`, other `mine` targets, and other crafts are out of distribution or go back to the scripted performer.
+- Comparability: this track runs Minecraft 1.16.5 with vanilla break speed, no voxels or lidar, and different seeds, so its numbers cannot be compared with the MineDojo baseline.
+- Cost: no VPT, STEVE-1, or CVAE weights have been downloaded, and the Imaginator needs a GPU with at least 40 GB on top of MineLLM's ~27 GB. The only real-MineRL run (2026-11-16) used `MockSteve1`; its `dig_down` ran out of budget at y 73 (target 71).
+
+Revisit only for a learned-controller ablation, run as STEVE-1 text-only vs MineDreamer, both in 1.16.

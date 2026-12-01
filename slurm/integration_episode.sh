@@ -128,6 +128,31 @@ for i, t in enumerate(json.load(open(sys.argv[1]))):
 
 code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 https://openrouter.ai/api/v1/models || true)
 say "- OpenRouter reachability (\`GET /api/v1/models\`, no key): HTTP $code"
+# Check the key before the ~90 s MineDojo boot. GET /api/v1/key is free. The key is read from the
+# environment inside Python, so it never appears on a command line. OpenRouter answers a value
+# that does not start with "sk-" (stray quotes, leading space, "OPENAI_API_KEY=...", a
+# placeholder) with the misleading 401 "Missing Authentication header".
+keycheck=$(python3 -I - <<'PY' 2>&1
+import json, os, urllib.error, urllib.request
+k = os.environ.get("OPENAI_API_KEY", "")
+if k != k.strip() or k.strip()[:1] in "'\"":
+    print("FAIL key has surrounding whitespace or quotes; export the bare sk-or-... value")
+    raise SystemExit
+if not k.startswith("sk-or-"):
+    print("FAIL key does not start with sk-or- (prefix %r); OpenRouter needs an OpenRouter key" % k[:3])
+    raise SystemExit
+req = urllib.request.Request("https://openrouter.ai/api/v1/key", headers={"Authorization": "Bearer " + k})
+try:
+    with urllib.request.urlopen(req, timeout=30) as r:
+        print("OK HTTP %d" % r.status)
+except urllib.error.HTTPError as e:
+    print("FAIL HTTP %d %s" % (e.code, e.read()[:200].decode("utf-8", "replace")))
+except Exception as e:
+    print("WARN could not reach OpenRouter: %r" % e)
+PY
+)
+say "- OpenRouter key check (\`GET /api/v1/key\`): $keycheck"
+case "$keycheck" in FAIL*) fail "OpenRouter rejected OPENAI_API_KEY: $keycheck" ;; esac
 [ "$code" = "200" ] || fail "cannot reach openrouter.ai from $(node_name) (HTTP $code)"
 
 # Copy of the config with eval.max_steps replaced. Not committed.

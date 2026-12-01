@@ -65,6 +65,34 @@ def apply_start_inventory(env, config):
     ])
 
 
+def _start_inventory_target(config):
+    """{name: total quantity} from config.env.start_inventory, in MineDojo's obs spelling."""
+    target = {}
+    for it in config["env"].get("start_inventory") or []:
+        name = str(it["name"]).replace("_", " ")
+        target[name] = target.get(name, 0) + it["quantity"]
+    return target
+
+
+def wait_for_start_inventory(env, config, events, max_ticks=40):
+    """
+    MineDojo applies set_inventory over the following ticks, so the first observation can show
+    only some slots (seen: coal 3 of 6 on seed 10001). Step no-ops on the raw env, before the
+    step-counting wrapper, until every start item is present. Returns the latest observation.
+    """
+    target = _start_inventory_target(config)
+    if not target:
+        return events
+    noop = [0, 0, 0, 12, 12, 0, 0, 0]
+    for _ in range(max_ticks):
+        have = count_inventory(events["inventory"]["name"].tolist(), events["inventory"]["quantity"].tolist())
+        if all(have.get(k, 0) >= v for k, v in target.items()):
+            return events
+        events, _, _, _ = env.step(noop)
+    log_info(f"WARNING: start inventory {target} not visible after {max_ticks} ticks; continuing")
+    return events
+
+
 def run_episode(task_file, seed, config, out_dir, env=None):
     """
     Run one task file as one episode. The planner-performer-patroller loop is unchanged.
@@ -114,6 +142,7 @@ def run_episode(task_file, seed, config, out_dir, env=None):
             raw_env.reset()
             apply_start_inventory(raw_env, config)
             events, _, _, _ = raw_env.step(list(config["env"]["warmup_action"]))
+            events = wait_for_start_inventory(raw_env, config, events)
         else:
             raw_env = env
             raw_env.reset()
