@@ -21,10 +21,18 @@ def _read_jsonl(path):
     return rows
 
 
-CONFIRM_AFTER = 3
+def confirm_stop(accepted_steps, k=2, window=4):
+    """Stop at the first accepted step s whose window (s-window, s] holds at least k accepts."""
+    seen = []
+    for step in accepted_steps:
+        seen.append(step)
+        count = sum(1 for earlier in seen if step - window < earlier <= step)
+        if count >= k:
+            return step
+    return None
 
 
-def score_episode(episode, decide, max_frames=None):
+def score_episode(episode, decide, max_frames=None, confirm_k=2, confirm_window=4):
     started = time.perf_counter()
     steps = list(episode.get("steps") or [])
     limited = steps if max_frames is None else steps[:max_frames]
@@ -33,9 +41,10 @@ def score_episode(episode, decide, max_frames=None):
     roles = None
     first_accept_step = None
     unconfirmed_accepts = 0
-    pending_index = None
+    live = []
     calls_so_far = 0
     tokens_so_far = 0
+    stopped = False
     for index, item in enumerate(limited):
         accepted, log = decide(episode, item)
         log = dict(log)
@@ -50,22 +59,25 @@ def score_episode(episode, decide, max_frames=None):
                 f"calls={calls_so_far} tokens={tokens_so_far} elapsed={elapsed:.1f}",
                 flush=True,
             )
-        if pending_index is None:
-            if accepted:
-                if first_accept_step is None:
-                    first_accept_step = item["step"]
-                pending_index = index
-            continue
-        offset = index - pending_index
-        if accepted and offset <= CONFIRM_AFTER:
-            stop_step = item["step"]
-            roles = item.get("roles")
-            break
-        if offset == CONFIRM_AFTER:
-            unconfirmed_accepts += 1
-            pending_index = None
-    if pending_index is not None and stop_step is None:
-        unconfirmed_accepts += 1
+        step = item["step"]
+        if accepted:
+            if first_accept_step is None:
+                first_accept_step = step
+            live.append(step)
+            if confirm_stop(live, confirm_k, confirm_window) == step:
+                stop_step = step
+                roles = item.get("roles")
+                stopped = True
+                break
+        still = []
+        for earlier in live:
+            if step >= earlier + confirm_window - 1:
+                unconfirmed_accepts += 1
+            else:
+                still.append(earlier)
+        live = still
+    if not stopped:
+        unconfirmed_accepts += len(live)
     hit_cap = max_frames is not None and stop_step is None and len(steps) > len(limited)
     if hit_cap:
         outcome, kind = "capped", None
@@ -162,15 +174,22 @@ def _select(episodes, ids):
 
 
 def score(episodes_path, verifier, out_path, http=None, decide=None, client=None, model=None,
-          ids=None, max_frames=None, workers=1, extra_body=None):
+          ids=None, max_frames=None, workers=1, extra_body=None, confirm_k=2, confirm_window=4):
     root = Path(episodes_path).resolve().parent
     choose = decide or _decide(verifier, root, http, client, model, extra_body)
     episodes = _select(_read_jsonl(episodes_path), ids)
+
+    def run(episode):
+        return score_episode(
+            episode, choose, max_frames,
+            confirm_k=confirm_k, confirm_window=confirm_window,
+        )
+
     if workers > 1:
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            rows = list(pool.map(lambda episode: score_episode(episode, choose, max_frames), episodes))
+            rows = list(pool.map(run, episodes))
     else:
-        rows = [score_episode(episode, choose, max_frames) for episode in episodes]
+        rows = [run(episode) for episode in episodes]
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, "w") as handle:
@@ -194,6 +213,8 @@ def parse_args(argv=None):
     parser.add_argument("--max-frames", type=int)
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--extra-body")
+    parser.add_argument("--confirm-k", type=int, default=2)
+    parser.add_argument("--confirm-window", type=int, default=4)
     parser.add_argument("--out", required=True)
     return parser.parse_args(argv)
 
@@ -208,6 +229,7 @@ def main(argv=None):
         client=None if args.verifier == "gt" else dashscope_client(),
         model=args.model, ids=args.ids, max_frames=args.max_frames,
         workers=args.workers, extra_body=extra,
+        confirm_k=args.confirm_k, confirm_window=args.confirm_window,
     )
 
 
