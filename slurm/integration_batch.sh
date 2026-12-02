@@ -1,0 +1,331 @@
+#!/bin/bash
+# Several MP5 episodes against one MineLLM server, run from inside an sbatch job:
+#   check OPENAI_API_KEY and TASK_LIST -> start MineLLM (real or fake) once, wait for the
+#   port and for host memory to settle -> for each "task seed" line, run run_agent.py in a
+#   fresh MineDojo container with its own timeout -> stop MineLLM -> summary + CSV.
+# Called by slurm/integration_batch.sbatch (MINELLM_MODE=real) and
+# slurm/integration_batch_rehearsal_cpu.sbatch (MINELLM_MODE=fake).
+# The single-episode scripts (integration_episode.sh and its wrappers) are separate.
+#
+# The API key comes only from the job environment (sbatch --export=ALL, the default).
+# This script never prints it, never runs env/printenv, and does not use set -x.
+#
+# TASK_LIST: text file, one episode per line: "<task json path> <seed>". Blank lines
+# and lines starting with # are ignored, and text after # on a line is dropped.
+# Task paths must contain a "process" directory so run_agent.py checks success.
+#
+# Variables (export before sbatch to override):
+#   MINELLM_MODE      real | fake                       (set by the wrapper)
+#   TASK_LIST         required
+#   MAX_STEPS         eval.max_steps for every episode   (set by the wrapper)
+#   EPISODE_TIMEOUT   seconds per episode, default 6000
+#   END_RESERVE       seconds kept free before the job time limit for summary and
+#                     shutdown, default 600
+#   MIN_EPISODE_TIME  do not start an episode with less time than this left, default 300
+#   MP5_ROOT, SIF, ENV_FILE, BASE_CONFIG, RESULTS_ROOT     as in integration_episode.sh
+#   MINELLM_ENV / MINELLM_LOG_DIR / MINELLM_READY_TIMEOUT   see slurm/minellm_server.sh
+set -uo pipefail
+
+MINELLM_MODE=${MINELLM_MODE:-real}
+MP5_ROOT=${MP5_ROOT:-$HOME/MP5_plus}
+SIF=${SIF:-/scratch/wz2999/archive/minedojo.sif}
+ENV_FILE=${ENV_FILE:-/scratch/wz2999/mp5_env.sh}
+BASE_CONFIG=${BASE_CONFIG:-$MP5_ROOT/configs/openrouter.yaml}
+TASK_LIST=${TASK_LIST:-}
+MAX_STEPS=${MAX_STEPS:-12000}
+EPISODE_TIMEOUT=${EPISODE_TIMEOUT:-6000}
+END_RESERVE=${END_RESERVE:-600}
+MIN_EPISODE_TIME=${MIN_EPISODE_TIME:-300}
+RESULTS_ROOT=${RESULTS_ROOT:-/scratch/wz2999/integration_test}
+
+JOB=${SLURM_JOB_ID:-local_$(date +%Y%m%d_%H%M%S)}
+RUN_DIR=$RESULTS_ROOT/$JOB
+SUMMARY=$RESULTS_ROOT/summary_${JOB}.md
+MANIFEST=$RUN_DIR/episodes.tsv
+CONFIG=$RUN_DIR/config.yaml
+export MINELLM_LOG_DIR=${MINELLM_LOG_DIR:-$RUN_DIR}
+
+STATUS="FAILED"
+STOP_REQUESTED=0
+EP_PID=""
+NEXT=0          # index of the first planned episode without a manifest row
+TASKS=()
+mkdir -p "$RUN_DIR" || { echo "cannot create $RUN_DIR" >&2; exit 1; }
+printf 'task_name\ttask_path\ttask_source\tseed\tstatus\tagent_rc\twall_s\tevents_path\tstdout_path\n' > "$MANIFEST"
+
+say() { printf '%s\n' "$*" >> "$SUMMARY"; }
+log() { echo "[$(date '+%F %T')] $*"; }
+redact() { sed -E 's/(sk-[A-Za-z0-9_-]{4})[A-Za-z0-9_-]{8,}/\1<redacted>/g; s/(Bearer )[A-Za-z0-9._-]+/\1<redacted>/g'; }
+node_name() { echo "${SLURMD_NODENAME:-$(cat /proc/sys/kernel/hostname 2>/dev/null)}"; }
+mem_avail_gb() { awk '/MemAvailable/ {printf "%.1f", $2/1048576}' /proc/meminfo; }
+
+# Minecraft / Malmo / Gradle / Xvfb processes of this user (MineLLM is python and is not matched).
+game_pids() { pgrep -u "$(id -u)" -f 'java|Xvfb|launchClient' 2>/dev/null | sort; }
+
+# After an episode, wait up to 60 s for the game processes it started to exit, then
+# SIGTERM / SIGKILL what is left, so the next episode starts on a clean node.
+# $1 = file with the game_pids snapshot taken before the episode. Prints a short note.
+reap_episode() {
+    local before=$1 new i
+    for i in $(seq 1 12); do
+        new=$(comm -13 "$before" <(game_pids))
+        [ -z "$new" ] && { echo "clean"; return; }
+        sleep 5
+    done
+    kill -TERM $new 2>/dev/null; sleep 5
+    new=$(comm -13 "$before" <(game_pids))
+    [ -n "$new" ] && kill -KILL $new 2>/dev/null
+    echo "killed leftover game processes: $(echo $new | wc -w) still alive after 60 s"
+}
+
+# Epoch second at which Slurm ends this job. Outside Slurm: now + LOCAL_TIME_LIMIT (default 1 h).
+job_deadline() {
+    local e
+    if [ -n "${SLURM_JOB_END_TIME:-}" ]; then echo "$SLURM_JOB_END_TIME"; return; fi
+    if [ -n "${SLURM_JOB_ID:-}" ] && command -v squeue >/dev/null; then
+        e=$(squeue -h -j "$SLURM_JOB_ID" -o %e 2>/dev/null)
+        if [ -n "$e" ] && date -d "$e" +%s >/dev/null 2>&1; then date -d "$e" +%s; return; fi
+    fi
+    echo $(( $(date +%s) + ${LOCAL_TIME_LIMIT:-3600} ))
+}
+
+fail() {
+    say ""; say "**ERROR: $***"
+    log "ERROR: $*"
+    exit 1
+}
+
+finish() {
+    local rc=$? j interrupted=0
+    if [ -n "$EP_PID" ] && kill -0 "$EP_PID" 2>/dev/null; then
+        kill -TERM "$EP_PID" 2>/dev/null; wait "$EP_PID" 2>/dev/null; interrupted=1
+        [ -f "$RUN_DIR/.game_pids_before" ] && say "- Interrupted episode game processes: $(reap_episode "$RUN_DIR/.game_pids_before")"
+    fi
+    # Episodes that never got a manifest row: the one running now (if any) and the rest.
+    for (( j = NEXT; j < ${#TASKS[@]}; j++ )); do
+        local st=not_run ep=$RUN_DIR/episodes/${NAMES[$j]}/${SEEDS[$j]}.events.jsonl
+        [ "$j" -eq "$NEXT" ] && [ "$interrupted" = 1 ] && st=interrupted
+        [ "$st" = interrupted ] || ep=""
+        printf '%s\t%s\t%s\t%s\t%s\t\t\t%s\t\n' "${NAMES[$j]}" "${TASKS[$j]}" "${SOURCES[$j]}" "${SEEDS[$j]}" "$st" "$ep" >> "$MANIFEST"
+    done
+    say ""; say "## Shutdown"; say ""
+    if declare -F minellm_stop >/dev/null && [ -n "${MINELLM_PID:-}" ]; then
+        if minellm_stop 2>>"$RUN_DIR/minellm_stop.log"; then say "- MineLLM ($MINELLM_MODE) stopped at $(date '+%F %T')."
+        else say "- **WARNING: MineLLM process may still be running (pid ${MINELLM_PID:-?}).**"; fi
+    else
+        say "- MineLLM was not running."
+    fi
+    say ""
+    python3 -I "$MP5_ROOT/tools/integration_batch_summary.py" "$RUN_DIR" >> "$SUMMARY" 2>&1 \
+        || say "**WARNING: tools/integration_batch_summary.py failed; see results above and $MANIFEST.**"
+    say ""; say "## Files"; say ""
+    say "- Run directory: \`$RUN_DIR\` (episodes/<task>/<seed>/, <seed>.events.jsonl, <seed>.agent_stdout.log)"
+    say "- Episode manifest: \`$MANIFEST\`; CSV: \`$RUN_DIR/results.csv\`; per-subgoal traces: \`$RUN_DIR/subgoals/\`"
+    say "- MineLLM log: \`${MINELLM_LOG:-not started}\`"
+    [ "$MINELLM_MODE" = fake ] && say "- Fake MineLLM saved frames: \`$RUN_DIR/fake_minellm_frames/\`"
+    say "- Config used: \`$CONFIG\`; task list copy: \`$RUN_DIR/task_list.txt\`"
+    say ""; say "Final status: **$STATUS** (script exit code $rc)"
+    log "summary: $SUMMARY"
+}
+trap finish EXIT
+on_signal() {
+    STOP_REQUESTED=1
+    say ""; say "**Received termination signal at $(date '+%F %T'); stopping the current episode and writing the summary.**"
+    exit 143
+}
+trap on_signal TERM INT
+
+# ------------------------------------------------------------------ header
+DEADLINE=$(job_deadline)
+cat > "$SUMMARY" <<EOF
+# Integration batch, job ${JOB}
+
+- MineLLM mode: **${MINELLM_MODE}**
+- Started: $(date '+%F %T %Z'), node $(node_name), partition ${SLURM_JOB_PARTITION:-n/a}
+- Job time limit ends: $(date -d "@$DEADLINE" '+%F %T %Z'); reserve ${END_RESERVE}s for summary/shutdown
+- Repo: \`$MP5_ROOT\` at $(git -C "$MP5_ROOT" rev-parse --short HEAD 2>/dev/null) on $(git -C "$MP5_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null)$( [ -n "$(git -C "$MP5_ROOT" status --porcelain --untracked-files=no 2>/dev/null)" ] && echo " (tracked files modified)")
+- max_steps ${MAX_STEPS}, per-episode timeout ${EPISODE_TIMEOUT}s
+EOF
+
+# ------------------------------------------------------------------ checks (before MineLLM)
+case "$MINELLM_MODE" in real|fake) ;; *) fail "MINELLM_MODE must be real or fake, got '$MINELLM_MODE'" ;; esac
+[ -n "${OPENAI_API_KEY:-}" ] || fail "OPENAI_API_KEY is not set in the job environment (value not shown). Submit from a shell where it is exported."
+say "- OPENAI_API_KEY: present (value not shown)"
+[ -n "$TASK_LIST" ] || fail "TASK_LIST is not set. Export TASK_LIST=<file with 'task.json seed' lines> before sbatch."
+[ -r "$TASK_LIST" ] || fail "TASK_LIST not readable: $TASK_LIST"
+cp "$TASK_LIST" "$RUN_DIR/task_list.txt"
+for f in "$SIF" "$ENV_FILE" "$BASE_CONFIG" "$MP5_ROOT/slurm/minellm_server.sh" \
+         "$MP5_ROOT/tools/integration_batch_summary.py" "$MP5_ROOT/tools/subgoal_report.py"; do
+    [ -r "$f" ] || fail "missing or unreadable: $f"
+done
+command -v singularity >/dev/null || fail "singularity not found on $(node_name)"
+
+# Parse the list. Every line is checked before any GPU time is spent.
+TASKS=(); SEEDS=(); NAMES=(); SOURCES=()
+declare -A NAME_PATH=()
+lineno=0; bad=0
+while IFS= read -r raw || [ -n "$raw" ]; do
+    lineno=$((lineno + 1))
+    line=${raw%%#*}
+    read -r path seed extra <<< "$line"
+    [ -z "${path:-}" ] && continue
+    if [ -z "${seed:-}" ] || [ -n "${extra:-}" ] || ! [[ "$seed" =~ ^[0-9]+$ ]]; then
+        say "- **List line $lineno is invalid** (expected '<task json> <integer seed>'): \`$raw\`"; bad=1; continue
+    fi
+    if [ ! -r "$path" ]; then say "- **List line $lineno: task file not readable:** \`$path\`"; bad=1; continue; fi
+    if ! python3 -I -c 'import json,sys; t=json.load(open(sys.argv[1])); assert isinstance(t,list) and t' "$path" 2>/dev/null; then
+        say "- **List line $lineno: not a non-empty JSON task list:** \`$path\`"; bad=1; continue
+    fi
+    case "/$path/" in */process/*) ;; *) say "- **List line $lineno: path has no 'process' directory; success would not be checked:** \`$path\`"; bad=1; continue ;; esac
+    name=$(basename "$path" .json)
+    # Two different files with the same basename get distinct output directories.
+    if [ -n "${NAME_PATH[$name]:-}" ] && [ "${NAME_PATH[$name]}" != "$path" ]; then
+        name="${name}_$(sha256sum "$path" | cut -c1-8)"
+    fi
+    NAME_PATH[$name]=$path
+    pdir=$(dirname "$(dirname "$path")")
+    if [ -f "$pdir/validation.json" ]; then src="parser:$(basename "$pdir")"
+    elif [[ "$path" == "$MP5_ROOT"/* ]]; then src="repo:${path#"$MP5_ROOT"/}"
+    else src="file"; fi
+    TASKS+=("$path"); SEEDS+=("$seed"); NAMES+=("$name"); SOURCES+=("$src")
+done < "$TASK_LIST"
+if [ "$bad" -ne 0 ]; then TASKS=(); fail "TASK_LIST has invalid lines (see above); nothing was run."; fi
+[ "${#TASKS[@]}" -gt 0 ] || fail "TASK_LIST has no episodes."
+
+say ""; say "## Episodes planned (${#TASKS[@]}) from \`$TASK_LIST\`"; say ""
+say "| # | task | source | seed | sha256 (first 12) |"; say "|---|---|---|---|---|"
+for i in "${!TASKS[@]}"; do
+    say "| $((i + 1)) | ${NAMES[$i]} | ${SOURCES[$i]} | ${SEEDS[$i]} | \`$(sha256sum "${TASKS[$i]}" | cut -c1-12)\` |"
+done
+
+code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 https://openrouter.ai/api/v1/models || true)
+say ""; say "- OpenRouter reachability (\`GET /api/v1/models\`, no key): HTTP $code"
+# Same key check as integration_episode.sh (31d1f14), done before MineLLM's ~5 min load.
+# GET /api/v1/key is free. The key is read from the environment inside Python, so it never
+# appears on a command line. OpenRouter answers a value that does not start with "sk-"
+# (stray quotes, leading space, "OPENAI_API_KEY=...", a placeholder) with the misleading
+# 401 "Missing Authentication header".
+keycheck=$(python3 -I - <<'PY' 2>&1
+import json, os, urllib.error, urllib.request
+k = os.environ.get("OPENAI_API_KEY", "")
+if k != k.strip() or k.strip()[:1] in "'\"":
+    print("FAIL key has surrounding whitespace or quotes; export the bare sk-or-... value")
+    raise SystemExit
+if not k.startswith("sk-or-"):
+    print("FAIL key does not start with sk-or- (prefix %r); OpenRouter needs an OpenRouter key" % k[:3])
+    raise SystemExit
+req = urllib.request.Request("https://openrouter.ai/api/v1/key", headers={"Authorization": "Bearer " + k})
+try:
+    with urllib.request.urlopen(req, timeout=30) as r:
+        print("OK HTTP %d" % r.status)
+except urllib.error.HTTPError as e:
+    print("FAIL HTTP %d %s" % (e.code, e.read()[:200].decode("utf-8", "replace")))
+except Exception as e:
+    print("WARN could not reach OpenRouter: %r" % e)
+PY
+)
+say "- OpenRouter key check (\`GET /api/v1/key\`): $keycheck"
+case "$keycheck" in FAIL*) fail "OpenRouter rejected OPENAI_API_KEY: $keycheck" ;; esac
+[ "$code" = "200" ] || fail "cannot reach openrouter.ai from $(node_name) (HTTP $code)"
+
+sed -E "s/^([[:space:]]+max_steps:)[[:space:]]*[0-9]+/\1 $MAX_STEPS/" "$BASE_CONFIG" > "$CONFIG"
+grep -Eq "^[[:space:]]+max_steps:[[:space:]]*$MAX_STEPS\$" "$CONFIG" || fail "could not set max_steps in $CONFIG"
+say "- Config: \`$BASE_CONFIG\` copied to \`$CONFIG\` with eval.max_steps=$MAX_STEPS"
+
+# ------------------------------------------------------------------ MineLLM (once)
+# shellcheck source=slurm/minellm_server.sh
+source "$MP5_ROOT/slurm/minellm_server.sh"
+say ""; say "## MineLLM ($MINELLM_MODE)"; say ""
+MEM_BEFORE=$(mem_avail_gb)
+if [ "$MINELLM_MODE" = "real" ]; then
+    command -v nvidia-smi >/dev/null && say "- GPU: \`$(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>&1)\`"
+    minellm_start      || fail "minellm_start failed (see job stderr)"
+    minellm_wait_ready || { say '```'; tail -n 40 "$MINELLM_LOG" | redact >> "$SUMMARY"; say '```'; fail "MineLLM did not become ready"; }
+    say "- Ready after **${MINELLM_READY_SECONDS} s**; GPU memory: \`$(nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader 2>&1)\`"
+    grep -q "Loading delta checkpoint" "$MINELLM_LOG" && say "- Log confirms the MineLLM delta checkpoint was loaded."
+    grep -q "while .* not found" "$MINELLM_LOG" && say "- **WARNING: delta checkpoint not found; server is plain Vicuna.**"
+elif [ "$MINELLM_MODE" = "fake" ]; then
+    MINELLM_LOG="$MINELLM_LOG_DIR/fake_minellm_${JOB}.log"
+    _MINELLM_T0=$(date +%s)
+    PYTHONUNBUFFERED=1 setsid nohup python3 "$MP5_ROOT/tools/fake_minellm_server.py" \
+        --save-dir "$RUN_DIR/fake_minellm_frames" > "$MINELLM_LOG" 2> "$RUN_DIR/fake_minellm_stderr.log" < /dev/null &
+    MINELLM_PID=$!
+    minellm_wait_ready || { say '```'; tail -n 40 "$RUN_DIR/fake_minellm_stderr.log" >> "$SUMMARY"; say '```'; fail "fake MineLLM did not start"; }
+    say "- Fake server (\`tools/fake_minellm_server.py\`) ready after ${MINELLM_READY_SECONDS} s; fixed answer to every question."
+else
+    fail "MINELLM_MODE must be real or fake, got '$MINELLM_MODE'"
+fi
+say "- URL: $MINELLM_URL"
+
+prev=$(mem_avail_gb); settled=0
+for _ in $(seq 1 15); do
+    sleep 20; cur=$(mem_avail_gb)
+    if awk -v a="$prev" -v b="$cur" 'BEGIN{d=a-b; if(d<0)d=-d; exit !(d<0.5)}'; then settled=1; break; fi
+    prev=$cur
+done
+say "- Host MemAvailable: ${MEM_BEFORE} GB before MineLLM, $(mem_avail_gb) GB before the first episode (settled: $([ $settled = 1 ] && echo yes || echo 'no, 5 min limit'))"
+
+# ------------------------------------------------------------------ episodes
+say ""; say "## Episode log"; say ""
+for i in "${!TASKS[@]}"; do
+    task=${TASKS[$i]} seed=${SEEDS[$i]} name=${NAMES[$i]} src=${SOURCES[$i]}
+    ep_root=$RUN_DIR/episodes/$name
+    out_dir=$ep_root/$seed
+    events=$ep_root/${seed}.events.jsonl
+    stdout_log=$ep_root/${seed}.agent_stdout.log
+    mkdir -p "$ep_root"
+    remaining=$(( DEADLINE - $(date +%s) - END_RESERVE ))
+    if [ "$STOP_REQUESTED" = 1 ]; then
+        printf '%s\t%s\t%s\t%s\tnot_run\t\t\t\t\n' "$name" "$task" "$src" "$seed" >> "$MANIFEST"
+        say "- $((i + 1)). $name seed $seed: **not run** (MineLLM stopped earlier)"
+        NEXT=$((i + 1)); continue
+    fi
+    if [ "$remaining" -lt "$MIN_EPISODE_TIME" ]; then
+        printf '%s\t%s\t%s\t%s\tskipped_no_time\t\t\t\t\n' "$name" "$task" "$src" "$seed" >> "$MANIFEST"
+        say "- $((i + 1)). $name seed $seed: **skipped** (${remaining}s left before the ${END_RESERVE}s reserve)"
+        NEXT=$((i + 1)); continue
+    fi
+    ep_timeout=$EPISODE_TIMEOUT
+    [ "$remaining" -lt "$ep_timeout" ] && ep_timeout=$remaining
+    log "episode $((i + 1))/${#TASKS[@]}: $name seed $seed (timeout ${ep_timeout}s)"
+    game_pids > "$RUN_DIR/.game_pids_before"
+    t0=$(date +%s)
+    # Fresh MineDojo per episode (run_agent.py builds and closes its own env). Background +
+    # wait so a TERM to this script is handled while the episode runs. No --cleanenv: the key
+    # reaches the container through the inherited environment, never on a command line.
+    timeout --signal=TERM --kill-after=60 "$ep_timeout" \
+      singularity exec --bind /scratch "$SIF" bash -c '
+        source "$1" || exit 90
+        export MP5="$2" PYTHONPATH="$2" ANONYMIZED_TELEMETRY=False
+        cd "$2/MP5_agent/agent" || exit 91
+        exec xvfb-run -a python run_agent.py --config "$3" --task "$4" --seed "$5" --out_dir "$6" \
+          --mllm_url "$7" --answer_model mllm --answer_method active
+      ' _ "$ENV_FILE" "$MP5_ROOT" "$CONFIG" "$task" "$seed" "$out_dir" "$MINELLM_URL" \
+      > "$stdout_log" 2>&1 < /dev/null &
+    EP_PID=$!
+    wait "$EP_PID"; rc=$?
+    EP_PID=""
+    wall=$(( $(date +%s) - t0 ))
+    status=done; [ "$rc" = 124 ] && status=agent_timeout
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$task" "$src" "$seed" "$status" "$rc" "$wall" "$events" "$stdout_log" >> "$MANIFEST"
+    NEXT=$((i + 1))
+    outcome=$(python3 -I -c '
+import json,sys
+o="no episode_end"
+try:
+    for l in open(sys.argv[1]):
+        r=json.loads(l)
+        if r.get("event")=="episode_end": o="outcome=%s success=%s steps=%s" % (r.get("outcome"), r.get("success"), r.get("steps"))
+except OSError: pass
+print(o)' "$events" 2>/dev/null)
+    reaped=$(reap_episode "$RUN_DIR/.game_pids_before")
+    say "- $((i + 1)). $name seed $seed: agent rc $rc, ${wall}s, $outcome$([ "$status" = agent_timeout ] && echo ' (**killed by episode timeout**)'); game processes: $reaped"
+    if [ "$MINELLM_MODE" = real ] && ! kill -0 "$MINELLM_PID" 2>/dev/null; then
+        say "  - **MineLLM server is no longer running; remaining episodes are not started.**"
+        STOP_REQUESTED=1
+    fi
+done
+[ "$MINELLM_MODE" = real ] && say "- GPU memory after episodes: \`$(nvidia-smi --query-gpu=memory.used --format=csv,noheader 2>&1)\`"
+
+STATUS="COMPLETED (see the results table)"
+exit 0
