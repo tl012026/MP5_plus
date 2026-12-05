@@ -1,0 +1,448 @@
+"""Offline verifier checks. No network and no simulator."""
+
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from infer_offline import score
+from verifiers import (
+    ACTIVE_ROUNDS,
+    answers_confirm,
+    complete,
+    distance_confirmed,
+    parse_checklist,
+    verify_active,
+    verify_fixed,
+    verify_gt,
+)
+
+
+def _episode():
+    return {
+        "id": "L2_001_FloorPlan1",
+        "room": "kitchen",
+        "scene": "FloorPlan1",
+        "level": 2,
+        "type": "Mug",
+        "kinds": ["dirty"],
+        "req": {"dirty": True},
+        "anchor": None,
+        "violates": {"d_dirty": "dirty"},
+        "task_text": "Find the mug that is dirty. It must be within about 1.5 meters of you.",
+        "steps": [
+            {"step": 1, "frame": "frames/a.jpg", "roles": {"target": {"px": 100, "dist": 1.0}, "d_dirty": {"px": 0, "dist": 3.0}}},
+            {"step": 2, "frame": "frames/b.jpg", "roles": {"target": {"px": 0, "dist": 4.0}, "d_dirty": {"px": 100, "dist": 0.5}}},
+            {"step": 3, "frame": "frames/c.jpg", "roles": {"target": {"px": 100, "dist": 1.0}, "d_dirty": {"px": 0, "dist": 3.0}}},
+        ],
+    }
+
+
+def _http(raw):
+    def call(messages, max_tokens):
+        return {"raw": raw, "prompt_tokens": 4, "completion_tokens": 3}
+    return call
+
+
+def _status(status, question="Is it dirty?"):
+    return json.dumps({
+        "thoughts": "checking",
+        "status": status,
+        "query": {"type": "state", "question": question if status == 1 else ""},
+    })
+
+
+def test_first_accepted_step_wins(tmp_path):
+    episode = _episode()
+    episode["steps"].append({
+        "step": 4, "frame": "frames/d.jpg",
+        "roles": {"target": {"px": 0, "dist": 4.0}, "d_dirty": {"px": 100, "dist": 0.4}},
+    })
+    src = tmp_path / "episodes.jsonl"
+    src.write_text(json.dumps(episode) + "\n")
+    seen = []
+
+    def decide(episode, item):
+        seen.append(item["step"])
+        accepted = item["step"] in (2, 4)
+        return accepted, {"calls": [{"raw": "mock"}], "tokens": 1, "latency": 0.0, "raw": "mock",
+                          "decision": "stop" if accepted else "continue", "parse_fail": False}
+
+    row = score(src, "fixed", tmp_path / "out.jsonl", decide=decide)[0]
+    assert seen == [1, 2, 3, 4]
+    assert row["first_accept_step"] == 2
+    assert row["unconfirmed_accepts"] == 0
+    assert row["stop_step"] == 4
+    assert row["outcome"] == "false_stop"
+    assert row["kind"] == "dirty"
+
+
+def test_fixed_parsing():
+    episode = _episode()
+    image = Path("frames/a.jpg")
+    accepted = verify_fixed(episode, image, _http("1: yes\n2: yes\n3: yes"))
+    assert accepted["accept"] is True
+    assert accepted["log"]["parse_fail"] is False
+    assert accepted["log"]["decision"] == "stop"
+
+    rejected = verify_fixed(episode, image, _http("1: yes\n2: no\n3: yes"))
+    assert rejected["accept"] is False
+    assert rejected["log"]["parse_fail"] is False
+    assert rejected["log"]["decision"] == "continue"
+
+    missing = verify_fixed(episode, image, _http("1: yes\n3: yes"))
+    assert missing["accept"] is False
+    assert missing["log"]["parse_fail"] is True
+    assert missing["log"]["calls"][0]["items"][1] == "no"
+    accept, items, fail = parse_checklist("1: yes\n3: yes", 3)
+    assert accept is False and fail is True and items[1] == "no"
+
+
+def test_active_status_and_round_cap():
+    episode = _episode()
+    image = Path("frames/a.jpg")
+    assert verify_active(episode, image, _http(_status(2)))["accept"] is True
+    assert verify_active(episode, image, _http(_status(0)))["accept"] is False
+
+    questioner = []
+
+    def always_partial(messages, max_tokens):
+        if isinstance(messages[-1]["content"], str):
+            questioner.append(1)
+            return {"raw": _status(1, question=f"q{len(questioner)}"), "prompt_tokens": 2, "completion_tokens": 2}
+        return {"raw": "Yes. It is dirty.", "prompt_tokens": 2, "completion_tokens": 2}
+
+    exhausted = verify_active(episode, image, always_partial)
+    roles = [call["role"] for call in exhausted["log"]["calls"]]
+    assert exhausted["accept"] is False
+    assert len(questioner) == ACTIVE_ROUNDS == 8
+    assert roles.count("questioner") == 8
+    assert roles.count("answerer") == 7
+    assert roles[-1] == "questioner"
+
+
+def test_two_state_questions_then_distance_is_accepted():
+    episode = _episode()
+    episode["task_text"] = (
+        "Find the bowl that is clean and is empty. "
+        "It must be within about 1.5 meters of you."
+    )
+    contrast = (
+        "Is the object you described definitely a bowl, and not another object "
+        "of similar shape such as a pot, pan, cup, plate or vase?"
+    )
+    script = [
+        (1, "state", "Is the bowl closest to you clean or dirty?", "It is clean."),
+        (1, "state", "Is the bowl closest to you empty or filled?", "It is empty."),
+        (1, "distance", "How far is the bowl closest to you from the camera, in meters?", "1.0 m"),
+        (1, "object", contrast, "Yes."),
+        (2, "", "", ""),
+    ]
+    asked = []
+    cursor = {"n": 0}
+
+    def exchange(messages, max_tokens):
+        content = messages[-1]["content"]
+        if isinstance(content, str):
+            assert "Find the bowl that is clean and is empty." in content
+            status, kind, question, _answer = script[cursor["n"]]
+            cursor["n"] += 1
+            if status == 1:
+                asked.append((kind, question))
+            return {
+                "raw": json.dumps({
+                    "thoughts": "checking",
+                    "status": status,
+                    "query": {"type": kind, "question": question},
+                }),
+                "prompt_tokens": 1,
+                "completion_tokens": 1,
+            }
+        answer = script[cursor["n"] - 1][3]
+        return {"raw": answer, "prompt_tokens": 1, "completion_tokens": 1}
+
+    result = verify_active(episode, Path("frames/a.jpg"), exchange)
+    assert asked == [
+        ("state", "Is the bowl closest to you clean or dirty?"),
+        ("state", "Is the bowl closest to you empty or filled?"),
+        ("distance", "How far is the bowl closest to you from the camera, in meters?"),
+        ("object", contrast),
+    ]
+    assert result["accept"] is True
+    assert result["log"]["decision"] == "stop"
+
+
+def test_retry_on_429_then_success_is_not_retried():
+    from types import SimpleNamespace
+    import verifiers
+
+    class Limit(Exception):
+        status_code = 429
+
+    class Completions:
+        def __init__(self):
+            self.n = 0
+
+        def create(self, **kwargs):
+            self.n += 1
+            if self.n == 1:
+                raise Limit()
+            message = SimpleNamespace(content="ok")
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=message)],
+                usage=SimpleNamespace(prompt_tokens=4, completion_tokens=3),
+            )
+
+    completions = Completions()
+    client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    sleeps = []
+    messages = [{"role": "user", "content": "hello"}]
+    first = verifiers.complete(
+        client, "qwen3-vl-plus", messages, "fixed", sleep=sleeps.append,
+    )
+    assert completions.n == 2
+    assert first["raw"] == "ok"
+    assert first["role"] == "fixed"
+    assert first["prompt_tokens"] == 4
+    assert sleeps == [2.0]
+    verifiers.complete(client, "qwen3-vl-plus", messages, "questioner", sleep=sleeps.append)
+    assert completions.n == 3
+    assert sleeps == [2.0]
+
+
+def test_image_is_sent_as_jpeg_base64(tmp_path):
+    import base64
+    from types import SimpleNamespace
+    import verifiers
+
+    image = tmp_path / "frame.jpg"
+    image.write_bytes(b"\xff\xd8\xff\xd9")
+    seen = {}
+
+    class Completions:
+        def create(self, **kwargs):
+            seen.update(kwargs)
+            message = SimpleNamespace(content="ok")
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=message)],
+                usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1),
+            )
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+    verifiers.complete(
+        client, "qwen3-vl-plus",
+        [{"role": "user", "content": [
+            {"type": "image_path", "path": str(image)},
+            {"type": "text", "text": "question"},
+        ]}],
+        "answerer",
+        sleep=lambda _delay: None,
+    )
+    url = seen["messages"][0]["content"][0]["image_url"]["url"]
+    assert url.startswith("data:image/jpeg;base64,")
+    assert base64.b64decode(url.split(",", 1)[1]) == image.read_bytes()
+    assert seen["temperature"] == 0
+    assert seen["stream"] is False
+    assert "extra_body" not in seen
+    assert seen["model"] == "qwen3-vl-plus"
+
+
+def _blank(accepted):
+    return accepted, {
+        "calls": [{"role": "fixed", "raw": "x", "prompt_tokens": 1, "completion_tokens": 1, "latency": 0.0}],
+        "tokens": 2, "latency": 0.0, "raw": "x", "rounds": 1,
+        "decision": "stop" if accepted else "continue", "parse_fail": False,
+    }
+
+
+def test_ids_filter(tmp_path):
+    keep = _episode()
+    keep["id"] = "keep"
+    drop = _episode()
+    drop["id"] = "drop"
+    src = tmp_path / "episodes.jsonl"
+    src.write_text(json.dumps(keep) + "\n" + json.dumps(drop) + "\n")
+    rows = score(src, "fixed", tmp_path / "out.jsonl", ids=["keep"], decide=lambda episode, item: _blank(True))
+    assert [row["id"] for row in rows] == ["keep"]
+
+
+def test_max_frames_cap_is_not_judged(tmp_path):
+    src = tmp_path / "episodes.jsonl"
+    src.write_text(json.dumps(_episode()) + "\n")
+    capped = score(
+        src, "fixed", tmp_path / "capped.jsonl", max_frames=1,
+        decide=lambda episode, item: _blank(False),
+    )[0]
+    assert capped["outcome"] == "capped"
+    assert capped["frames_sent"] == 1
+    assert len(capped["log"]) == 1
+    judged = score(
+        src, "fixed", tmp_path / "judged.jsonl", max_frames=3,
+        decide=lambda episode, item: _blank(item["step"] in (1, 3)),
+    )[0]
+    assert judged["outcome"] == "success"
+    assert judged["first_accept_step"] == 1
+    assert judged["stop_step"] == 3
+
+
+def _frames(n):
+    episode = _episode()
+    episode["steps"] = [
+        {"step": i, "frame": f"frames/{i}.jpg", "roles": {"target": {"px": 0, "dist": 3.0}}}
+        for i in range(1, n + 1)
+    ]
+    return episode
+
+
+def _accepting(steps):
+    def decide(episode, item):
+        accepted = item["step"] in steps
+        return accepted, {
+            "calls": [], "tokens": 0, "latency": 0.0, "raw": "", "rounds": 0,
+            "decision": "stop" if accepted else "continue", "parse_fail": False,
+        }
+    return decide
+
+
+def test_confirmation_window(tmp_path):
+    src = tmp_path / "episodes.jsonl"
+    src.write_text(json.dumps(_frames(8)) + "\n")
+    confirmed = score(src, "fixed", tmp_path / "a.jsonl", decide=_accepting({1, 3}))[0]
+    assert confirmed["first_accept_step"] == 1
+    assert confirmed["unconfirmed_accepts"] == 0
+    assert confirmed["stop_step"] == 3
+
+    lone = score(src, "fixed", tmp_path / "b.jsonl", decide=_accepting({1}))[0]
+    assert lone["first_accept_step"] == 1
+    assert lone["unconfirmed_accepts"] == 1
+    assert lone["stop_step"] is None
+    assert lone["outcome"] == "no_stop"
+
+    renewed = score(src, "fixed", tmp_path / "c.jsonl", decide=_accepting({1, 5}))[0]
+    assert renewed["first_accept_step"] == 1
+    assert renewed["unconfirmed_accepts"] == 2
+    assert renewed["stop_step"] is None
+
+
+def test_gt_verifier_on_step_records():
+    episode = _episode()
+    assert verify_gt(episode, "frame.jpg", step={"roles": {"target": {"px": 100, "dist": 1.5}}})["accept"] is True
+    assert verify_gt(episode, "frame.jpg", step={"roles": {"target": {"px": 100, "dist": 1.51}}})["accept"] is False
+    assert verify_gt(episode, "frame.jpg", step={"roles": {"target": {"px": 99, "dist": 1.0}}})["accept"] is False
+
+
+def _scripted_active(turns):
+    """turns are (status, question, answer). A final status 2 has an empty question."""
+    episode = _episode()
+    episode["task_text"] = "Find the bowl that is clean and is empty. It must be within about 1.5 meters of you."
+    cursor = {"n": 0}
+
+    def exchange(messages, max_tokens):
+        if isinstance(messages[-1]["content"], str):
+            status, question, _answer = turns[cursor["n"]]
+            cursor["n"] += 1
+            return {
+                "raw": json.dumps({
+                    "thoughts": "checking", "status": status,
+                    "query": {"type": "state", "question": question},
+                }),
+                "prompt_tokens": 1, "completion_tokens": 1,
+            }
+        return {"raw": turns[cursor["n"] - 1][2], "prompt_tokens": 1, "completion_tokens": 1}
+
+    return verify_active(episode, Path("frames/a.jpg"), exchange)
+
+
+def test_status_2_accepts_a_history_that_says_appears():
+    result = _scripted_active([
+        (1, "Is the bowl closest to you empty or filled?", "Yes. It appears empty."),
+        (2, "", ""),
+    ])
+    assert "appears" in result["log"]["calls"][1]["raw"]
+    assert result["accept"] is True
+
+
+def test_seven_answers_then_final_status_2():
+    episode = _episode()
+    cursor = {"n": 0}
+
+    def exchange(messages, max_tokens):
+        if isinstance(messages[-1]["content"], str):
+            cursor["n"] += 1
+            if cursor["n"] <= 7:
+                return {
+                    "raw": _status(1, question=f"q{cursor['n']}"),
+                    "prompt_tokens": 1, "completion_tokens": 1,
+                }
+            return {"raw": _status(2), "prompt_tokens": 1, "completion_tokens": 1}
+        return {"raw": "Yes. It appears empty.", "prompt_tokens": 1, "completion_tokens": 1}
+
+    result = verify_active(episode, Path("frames/a.jpg"), exchange)
+    roles = [call["role"] for call in result["log"]["calls"]]
+    assert cursor["n"] == 8
+    assert roles.count("answerer") == 7
+    assert result["accept"] is True
+
+
+def test_uncertain_twice_is_not_confirmed():
+    assert answers_confirm(["Uncertain.", "Uncertain."]) is False
+    assert answers_confirm(["Uncertain. It appears empty.", "No. It is filled."]) is False
+    assert answers_confirm(["Yes. It appears empty."]) is True
+
+
+def test_distance_estimates():
+    assert distance_confirmed("1.0 m") is True
+    assert distance_confirmed("about 1.2 meters") is True
+    assert distance_confirmed("about 1.5 meters") is False
+    assert distance_confirmed("about 1.6 meters") is False
+    assert distance_confirmed("1.8 m") is False
+    assert answers_confirm(["Yes. It appears empty."]) is True
+
+
+def test_approximate_distance_uses_the_number():
+    contrast = (
+        "Is the object you described definitely a bowl, and not another object "
+        "of similar shape such as a pot, pan, cup, plate or vase?"
+    )
+    near = _scripted_active([
+        (1, "Is the bowl closest to you empty or filled?", "It is empty."),
+        (1, "How far is the bowl closest to you from the camera, in meters?", "about 1.0 meters"),
+        (1, contrast, "Yes."),
+        (2, "", ""),
+    ])
+    far = _scripted_active([
+        (1, "Is the bowl closest to you empty or filled?", "It is empty."),
+        (1, "How far is the bowl closest to you from the camera, in meters?", "about 1.5 meters"),
+        (1, contrast, "Yes."),
+        (2, "", ""),
+    ])
+    assert distance_confirmed("about 1.0 meters") is True
+    assert near["accept"] is True
+    assert distance_confirmed("about 1.5 meters") is False
+    assert far["accept"] is True
+
+
+def test_extra_body_is_sent_only_when_given():
+    from types import SimpleNamespace
+
+    seen = []
+
+    class Completions:
+        def create(self, **kwargs):
+            seen.append(kwargs)
+            message = SimpleNamespace(content="ok")
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=message)],
+                usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1),
+            )
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+    messages = [{"role": "user", "content": "hello"}]
+    complete(client, "qwen3-vl-plus", messages, "fixed", sleep=lambda _delay: None)
+    assert "extra_body" not in seen[0]
+    complete(
+        client, "qwen3-vl-plus", messages, "fixed", sleep=lambda _delay: None,
+        extra_body={"enable_thinking": False},
+    )
+    assert seen[1]["extra_body"] == {"enable_thinking": False}

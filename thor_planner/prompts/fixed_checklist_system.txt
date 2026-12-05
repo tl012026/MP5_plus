@@ -1,0 +1,3 @@
+Answer each condition about this image with yes or no, one line per condition, in the form '<number>: yes' or '<number>: no'.
+All conditions refer to the same single object of this type in the image.
+{checklist}
