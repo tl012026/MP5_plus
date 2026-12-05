@@ -190,7 +190,8 @@ def generate(sim, seed, runner, mc):
     return runner.prepare(sim, mc, 2)
 
 
-def run_seed(root, seeds, seed, model, runner, mc, cell=None, cell_index=None, attempt=None):
+def run_seed(root, seeds, seed, model, runner, mc, cell=None, cell_index=None, attempt=None,
+             no_thinking=False):
     pending = [cfg for cfg in CONFIGS if not valid(read(raw(root, seed, cfg)), seed, cfg)]
     if not pending:
         print(f"seed={seed} cached {len(CONFIGS)}/{len(CONFIGS)}", flush=True)
@@ -210,9 +211,10 @@ def run_seed(root, seeds, seed, model, runner, mc, cell=None, cell_index=None, a
             history = list(old.get("prior_attempts", []))
             if old:
                 history.append({k: old.get(k) for k in ("status", "job_id", "attempt_usage", "error")})
+            body = NO_THINKING if no_thinking else None
             base = dict(seed=seed, config=cfg, verifier=verifier, approach_steps_cfg=approach,
                         job_id=os.getenv("SLURM_JOB_ID"), model=model if verifier != "gt" else None,
-                        extra_body=NO_THINKING, cell=cell_index, attempt=attempt,
+                        extra_body=body, cell=cell_index, attempt=attempt,
                         prior_attempts=history)
             started = time.monotonic()
             meter = None
@@ -257,14 +259,14 @@ def run_seed(root, seeds, seed, model, runner, mc, cell=None, cell_index=None, a
                 log_path = root / "steps" / f"seed{seed}_{cfg}.jsonl"
                 args = SimpleNamespace(verifier=verifier, model=model, approach_steps=approach,
                                        confirm_k=2, confirm_window=4, max_steps=300,
-                                       no_thinking=True, step_log=None if verifier == "gt" else log_path)
+                                       no_thinking=no_thinking, step_log=None if verifier == "gt" else log_path)
                 if verifier != "gt":
                     log_path.parent.mkdir(parents=True, exist_ok=True)
                     meter = MeteredClient(runner.dashscope_client(), checkpoint)
                 if use_planner:
                     import planner as planner_mod
                     events = planner_mod.PlannerStream(
-                        sim.c, reach, task, meter, model, NO_THINKING,
+                        sim.c, reach, task, meter, model, body,
                         step_log=log_path, max_steps=300,
                     )
                 elif approach:
@@ -416,7 +418,7 @@ def summarize(root, seeds):
     return total
 
 
-def run_cell(root, index, cell, model, runner, mc, seeds):
+def run_cell(root, index, cell, model, runner, mc, seeds, no_thinking=False):
     """Try up to 20 seeds. Later configs run only after gt succeeds."""
     for attempt in range(20):
         seed = cell_seed(index, attempt)
@@ -426,7 +428,8 @@ def run_cell(root, index, cell, model, runner, mc, seeds):
         if valid(gt_row, seed, "gt") and gt_row.get("outcome") != "success":
             continue
         trial = list(seeds) + [seed]
-        run_seed(root, trial, seed, model, runner, mc, cell=cell, cell_index=index, attempt=attempt)
+        run_seed(root, trial, seed, model, runner, mc, cell=cell, cell_index=index, attempt=attempt,
+                 no_thinking=no_thinking)
         gt_row = read(raw(root, seed, "gt"))
         if valid(gt_row, seed, "gt") and gt_row.get("outcome") == "success":
             seeds.append(seed)
@@ -455,8 +458,6 @@ def main(argv=None):
         p.error("pass --cells or --seeds")
     if args.seeds and len(set(args.seeds)) != len(args.seeds):
         p.error("seeds must be unique")
-    # Every config sends this body. The flag records that the run asked for it.
-    args.no_thinking = True
     root = args.out_dir.resolve()
     root.mkdir(parents=True, exist_ok=True)
     for name in ("raw", "tasks"):
@@ -467,13 +468,17 @@ def main(argv=None):
         except BlockingIOError:
             p.exit(2, "A batch is already running in this output directory.\n")
         if args.cells is not None:
-            cells = json.loads(Path(args.cells).read_text(encoding="utf-8"))["cells"]
+            document = json.loads(Path(args.cells).read_text(encoding="utf-8"))
+            cells = document["cells"]
+            origin = int(document.get("cell_index", 0))
             winning = []
             if not args.summarize_only:
                 from . import run_min_integrated as runner
                 from generate import mc
-                for index, cell in enumerate(cells):
-                    found = run_cell(root, index, cell, args.model, runner, mc, winning)
+                for offset, cell in enumerate(cells):
+                    index = origin + offset
+                    found = run_cell(root, index, cell, args.model, runner, mc, winning,
+                                     no_thinking=args.no_thinking)
                     print(f"cell {index} seed {found}", flush=True)
             else:
                 winning = sorted(int(path.name.split("_")[0][4:])
@@ -493,7 +498,7 @@ def main(argv=None):
                     from . import run_min_integrated as runner
                     from generate import mc
                     for seed in seeds:
-                        run_seed(root, seeds, seed, args.model, runner, mc)
+                        run_seed(root, seeds, seed, args.model, runner, mc, no_thinking=args.no_thinking)
         total = summarize(root, seeds)
         print(f"Valid episodes: {total}/{expected_count}. Summary: {root / 'summary.md'}", flush=True)
         return 0 if args.summarize_only or total == expected_count else 1

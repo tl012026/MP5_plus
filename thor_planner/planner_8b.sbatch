@@ -5,7 +5,7 @@
 #SBATCH --gres=gpu:1
 #SBATCH -c 8
 #SBATCH --mem=48G
-#SBATCH --time=01:30:00
+#SBATCH --time=01:00:00
 #SBATCH -o <LOG_DIR>/planner_8b_%j.out
 #SBATCH -e <LOG_DIR>/planner_8b_%j.err
 set -eo pipefail
@@ -27,9 +27,10 @@ mkdir -p '<RUN_DIR>/probe_out'
 import json
 from pathlib import Path
 src = json.loads(Path("<RUN_COPY>/thor_planner/construct/task_cells.json").read_text())
-cell = src["cells"][0]
-doc = {"counts": [{"room": cell["room"], "level": cell["level"], "n": 1}], "cells": [cell], "total": 1}
-Path("<RUN_DIR>/cell0.json").write_text(json.dumps(doc) + "\n")
+index = next(i for i, cell in enumerate(src["cells"]) if cell["room"] == "kitchen" and cell["level"] == 2)
+cell = src["cells"][index]
+doc = {"cell_index": index, "counts": [{"room": cell["room"], "level": cell["level"], "n": 1}], "cells": [cell], "total": 1}
+Path("<RUN_DIR>/cell.json").write_text(json.dumps(doc) + "\n")
 PY
 cd '<RUN_COPY>/thor_planner'
-'<THOR_PYTHON>' -u -m construct.run_batch_eval --cells '<RUN_DIR>/cell0.json' --configs gt fixed active gated_only gated_approach --out-dir '<RUN_DIR>' --model qwen3-vl-8b
+'<THOR_PYTHON>' -u -m construct.run_batch_eval --cells '<RUN_DIR>/cell.json' --configs gt fixed gated_only gated_approach --out-dir '<RUN_DIR>' --model qwen3-vl-8b

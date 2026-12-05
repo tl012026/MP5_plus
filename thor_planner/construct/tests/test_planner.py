@@ -145,6 +145,32 @@ def test_no_thinking_reaches_every_role(monkeypatch, tmp_path):
     assert '"ask_allowed": false' in second
 
 
+def test_extra_body_is_omitted_without_the_flag(monkeypatch, tmp_path):
+    assert runner.request_body(NS()) is None
+    assert runner.request_body(NS(no_thinking=False)) is None
+    assert runner.request_body(NS(no_thinking=True)) == BODY
+    replies = [
+        "yes",
+        '{"status":1,"question":"Which mug?"}',
+        "The dark mug.",
+        '{"status":2}',
+        '{"objects":[]}',
+        '{"action":"ask","question":"Is it the dark one?"}',
+        "Yes.",
+        '{"action":"explore"}',
+    ]
+    client = scripted(replies)
+    stream, args, task, frame = scene(
+        monkeypatch, tmp_path, client, gated=True, no_thinking=False, body=None,
+    )
+    stream.queue = [{"op": "rotate"}]
+    stream.scan_left = 1
+    runner.evaluate(stream, task, args, frame, client)
+    assert client.chat.completions.create.call_count == 8
+    for call in client.chat.completions.create.call_args_list:
+        assert "extra_body" not in call.kwargs
+
+
 def scripted(replies):
     pending = list(replies)
 
@@ -156,7 +182,7 @@ def scripted(replies):
     return NS(chat=NS(completions=NS(create=Mock(side_effect=create))))
 
 
-def scene(monkeypatch, tmp_path, client, gated=False):
+def scene(monkeypatch, tmp_path, client, gated=False, no_thinking=True, body=BODY):
     monkeypatch.setattr(planner, "turn_to", lambda controller, event, tx, tz: event)
     monkeypatch.setattr(
         planner, "shortest_corners",
@@ -187,11 +213,11 @@ def scene(monkeypatch, tmp_path, client, gated=False):
     frame.write_bytes(b"img")
     log_path = tmp_path / "steps.jsonl"
     stream = planner.PlannerStream(
-        controller, reach, task, client, "test-model", BODY, step_log=log_path, max_steps=14,
+        controller, reach, task, client, "test-model", body, step_log=log_path, max_steps=14,
     )
     args = NS(
         verifier="gated_active" if gated else "gt", model="test-model", approach_steps=0,
-        confirm_k=2, confirm_window=4, max_steps=1 if gated else 14, no_thinking=True,
+        confirm_k=2, confirm_window=4, max_steps=1 if gated else 14, no_thinking=no_thinking,
         step_log=log_path,
     )
     return stream, args, task, frame
