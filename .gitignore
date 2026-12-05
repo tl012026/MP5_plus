@@ -9,6 +9,7 @@ lfnav/env/**/__pycache__/
 lfnav/env/**/*.pyc
 # per-run outputs
 runs/
+thor_planner/probe_out/
 MP5_agent/images/
 MP5_agent/video/
 MP5_agent/logs/

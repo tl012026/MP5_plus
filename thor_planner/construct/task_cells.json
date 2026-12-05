@@ -1,0 +1,194 @@
+{
+  "counts": [
+    {
+      "room": "bathroom",
+      "level": 1,
+      "n": 3
+    },
+    {
+      "room": "bathroom",
+      "level": 2,
+      "n": 3
+    },
+    {
+      "room": "bedroom",
+      "level": 1,
+      "n": 3
+    },
+    {
+      "room": "bedroom",
+      "level": 2,
+      "n": 3
+    },
+    {
+      "room": "bedroom",
+      "level": 3,
+      "n": 3
+    },
+    {
+      "room": "kitchen",
+      "level": 1,
+      "n": 3
+    },
+    {
+      "room": "kitchen",
+      "level": 2,
+      "n": 3
+    },
+    {
+      "room": "kitchen",
+      "level": 3,
+      "n": 3
+    },
+    {
+      "room": "living",
+      "level": 1,
+      "n": 3
+    },
+    {
+      "room": "living",
+      "level": 2,
+      "n": 3
+    },
+    {
+      "room": "living",
+      "level": 3,
+      "n": 3
+    }
+  ],
+  "cells": [
+    {
+      "room": "bathroom",
+      "level": 1
+    },
+    {
+      "room": "bathroom",
+      "level": 1
+    },
+    {
+      "room": "bathroom",
+      "level": 1
+    },
+    {
+      "room": "bathroom",
+      "level": 2
+    },
+    {
+      "room": "bathroom",
+      "level": 2
+    },
+    {
+      "room": "bathroom",
+      "level": 2
+    },
+    {
+      "room": "bedroom",
+      "level": 1
+    },
+    {
+      "room": "bedroom",
+      "level": 1
+    },
+    {
+      "room": "bedroom",
+      "level": 1
+    },
+    {
+      "room": "bedroom",
+      "level": 2
+    },
+    {
+      "room": "bedroom",
+      "level": 2
+    },
+    {
+      "room": "bedroom",
+      "level": 2
+    },
+    {
+      "room": "bedroom",
+      "level": 3
+    },
+    {
+      "room": "bedroom",
+      "level": 3
+    },
+    {
+      "room": "bedroom",
+      "level": 3
+    },
+    {
+      "room": "kitchen",
+      "level": 1
+    },
+    {
+      "room": "kitchen",
+      "level": 1
+    },
+    {
+      "room": "kitchen",
+      "level": 1
+    },
+    {
+      "room": "kitchen",
+      "level": 2
+    },
+    {
+      "room": "kitchen",
+      "level": 2
+    },
+    {
+      "room": "kitchen",
+      "level": 2
+    },
+    {
+      "room": "kitchen",
+      "level": 3
+    },
+    {
+      "room": "kitchen",
+      "level": 3
+    },
+    {
+      "room": "kitchen",
+      "level": 3
+    },
+    {
+      "room": "living",
+      "level": 1
+    },
+    {
+      "room": "living",
+      "level": 1
+    },
+    {
+      "room": "living",
+      "level": 1
+    },
+    {
+      "room": "living",
+      "level": 2
+    },
+    {
+      "room": "living",
+      "level": 2
+    },
+    {
+      "room": "living",
+      "level": 2
+    },
+    {
+      "room": "living",
+      "level": 3
+    },
+    {
+      "room": "living",
+      "level": 3
+    },
+    {
+      "room": "living",
+      "level": 3
+    }
+  ],
+  "total": 33
+}
