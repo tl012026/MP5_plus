@@ -10,9 +10,14 @@
 # The API key comes only from the job environment (sbatch --export=ALL, the default).
 # This script never prints it, never runs env/printenv, and does not use set -x.
 #
-# TASK_LIST: text file, one episode per line: "<task json path> <seed>". Blank lines
-# and lines starting with # are ignored, and text after # on a line is dropped.
-# Task paths must contain a "process" directory so run_agent.py checks success.
+# TASK_LIST: text file, one episode per line:
+#     <task json path> <seed> [method=active|caption] [biome=<MineDojo biome>]
+# Blank lines and lines starting with # are ignored, and text after # on a line is dropped.
+# Task paths must contain a "process" or "creative" directory (run_agent.py's task kind).
+# Each episode gets its own config (tools/episode_config.py): BASE_CONFIG + MAX_STEPS + the
+# task's context settings from CONTEXT_PROFILES (creative tasks); biome= is required for
+# tasks whose profile rotates biomes and refused otherwise. method defaults to ANSWER_METHOD.
+# tools/make_context_list.py writes such lists for the Table 3 tasks.
 #
 # Variables (export before sbatch to override):
 #   MINELLM_MODE      real | fake                       (set by the wrapper)
@@ -22,6 +27,10 @@
 #   END_RESERVE       seconds kept free before the job time limit for summary and
 #                     shutdown, default 600
 #   MIN_EPISODE_TIME  do not start an episode with less time than this left, default 300
+#   ANSWER_METHOD     default perception method for lines without method=, default active
+#   CONTEXT_PROFILES  per-task context settings, default configs/context_tasks.json
+#   CAPTION_PREFLIGHT 1 = run tools/caption_preflight.py once MineLLM is ready (default 0)
+#   PREFLIGHT_IMAGES  images for it, default /scratch/wz2999/minellm_test/images
 #   MP5_ROOT, SIF, ENV_FILE, BASE_CONFIG, RESULTS_ROOT     as in integration_episode.sh
 #   MINELLM_ENV / MINELLM_LOG_DIR / MINELLM_READY_TIMEOUT   see slurm/minellm_server.sh
 set -uo pipefail
@@ -34,6 +43,10 @@ BASE_CONFIG=${BASE_CONFIG:-$MP5_ROOT/configs/openrouter.yaml}
 TASK_LIST=${TASK_LIST:-}
 MAX_STEPS=${MAX_STEPS:-12000}
 EPISODE_TIMEOUT=${EPISODE_TIMEOUT:-6000}
+ANSWER_METHOD=${ANSWER_METHOD:-active}
+CONTEXT_PROFILES=${CONTEXT_PROFILES:-$MP5_ROOT/configs/context_tasks.json}
+CAPTION_PREFLIGHT=${CAPTION_PREFLIGHT:-0}
+PREFLIGHT_IMAGES=${PREFLIGHT_IMAGES:-/scratch/wz2999/minellm_test/images}
 END_RESERVE=${END_RESERVE:-600}
 MIN_EPISODE_TIME=${MIN_EPISODE_TIME:-300}
 RESULTS_ROOT=${RESULTS_ROOT:-/scratch/wz2999/integration_test}
@@ -42,7 +55,7 @@ JOB=${SLURM_JOB_ID:-local_$(date +%Y%m%d_%H%M%S)}
 RUN_DIR=$RESULTS_ROOT/$JOB
 SUMMARY=$RESULTS_ROOT/summary_${JOB}.md
 MANIFEST=$RUN_DIR/episodes.tsv
-CONFIG=$RUN_DIR/config.yaml
+CONFIG_DIR=$RUN_DIR/configs
 export MINELLM_LOG_DIR=${MINELLM_LOG_DIR:-$RUN_DIR}
 
 STATUS="FAILED"
@@ -51,9 +64,16 @@ EP_PID=""
 NEXT=0          # index of the first planned episode without a manifest row
 TASKS=()
 mkdir -p "$RUN_DIR" || { echo "cannot create $RUN_DIR" >&2; exit 1; }
-printf 'task_name\ttask_path\ttask_source\tseed\tstatus\tagent_rc\twall_s\tevents_path\tstdout_path\n' > "$MANIFEST"
+printf 'task_name\ttask_path\ttask_source\tseed\tstatus\tagent_rc\twall_s\tevents_path\tstdout_path\tmethod\tbiome\tconfig\tenv\n' > "$MANIFEST"
+mkdir -p "$CONFIG_DIR"
 
 say() { printf '%s\n' "$*" >> "$SUMMARY"; }
+# row <index> <status> <agent_rc> <wall_s> <events_path> <stdout_path>
+row() {
+    local i=$1
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${NAMES[$i]}" "${TASKS[$i]}" "${SOURCES[$i]}" \
+        "${SEEDS[$i]}" "$2" "$3" "$4" "$5" "$6" "${METHODS[$i]}" "${BIOMES[$i]}" "${CONFIGS[$i]}" "${ENVSETS[$i]}" >> "$MANIFEST"
+}
 log() { echo "[$(date '+%F %T')] $*"; }
 redact() { sed -E 's/(sk-[A-Za-z0-9_-]{4})[A-Za-z0-9_-]{8,}/\1<redacted>/g; s/(Bearer )[A-Za-z0-9._-]+/\1<redacted>/g'; }
 node_name() { echo "${SLURMD_NODENAME:-$(cat /proc/sys/kernel/hostname 2>/dev/null)}"; }
@@ -106,7 +126,7 @@ finish() {
         local st=not_run ep=$RUN_DIR/episodes/${NAMES[$j]}/${SEEDS[$j]}.events.jsonl
         [ "$j" -eq "$NEXT" ] && [ "$interrupted" = 1 ] && st=interrupted
         [ "$st" = interrupted ] || ep=""
-        printf '%s\t%s\t%s\t%s\t%s\t\t\t%s\t\n' "${NAMES[$j]}" "${TASKS[$j]}" "${SOURCES[$j]}" "${SEEDS[$j]}" "$st" "$ep" >> "$MANIFEST"
+        row "$j" "$st" "" "" "$ep" ""
     done
     say ""; say "## Shutdown"; say ""
     if declare -F minellm_stop >/dev/null && [ -n "${MINELLM_PID:-}" ]; then
@@ -116,14 +136,17 @@ finish() {
         say "- MineLLM was not running."
     fi
     say ""
-    python3 -I "$MP5_ROOT/tools/integration_batch_summary.py" "$RUN_DIR" >> "$SUMMARY" 2>&1 \
+    python3 -I "$MP5_ROOT/tools/integration_batch_summary.py" "$RUN_DIR" --profiles "$CONTEXT_PROFILES" >> "$SUMMARY" 2>&1 \
         || say "**WARNING: tools/integration_batch_summary.py failed; see results above and $MANIFEST.**"
     say ""; say "## Files"; say ""
     say "- Run directory: \`$RUN_DIR\` (episodes/<task>/<seed>/, <seed>.events.jsonl, <seed>.agent_stdout.log)"
     say "- Episode manifest: \`$MANIFEST\`; CSV: \`$RUN_DIR/results.csv\`; per-subgoal traces: \`$RUN_DIR/subgoals/\`"
     say "- MineLLM log: \`${MINELLM_LOG:-not started}\`"
     [ "$MINELLM_MODE" = fake ] && say "- Fake MineLLM saved frames: \`$RUN_DIR/fake_minellm_frames/\`"
-    say "- Config used: \`$CONFIG\`; task list copy: \`$RUN_DIR/task_list.txt\`"
+    say "- Per-episode configs: \`$CONFIG_DIR/\`; task list copy: \`$RUN_DIR/task_list.txt\`"
+    if python3 -I "$MP5_ROOT/tools/context_judge_page.py" "$RUN_DIR" --profiles "$CONTEXT_PROFILES" >> "$RUN_DIR/judge_page.log" 2>&1; then
+        say "- Human judging page: \`$RUN_DIR/judge.html\` (creative episodes; open it in a browser)"
+    fi
     say ""; say "Final status: **$STATUS** (script exit code $rc)"
     log "summary: $SUMMARY"
 }
@@ -144,7 +167,8 @@ cat > "$SUMMARY" <<EOF
 - Started: $(date '+%F %T %Z'), node $(node_name), partition ${SLURM_JOB_PARTITION:-n/a}
 - Job time limit ends: $(date -d "@$DEADLINE" '+%F %T %Z'); reserve ${END_RESERVE}s for summary/shutdown
 - Repo: \`$MP5_ROOT\` at $(git -C "$MP5_ROOT" rev-parse --short HEAD 2>/dev/null) on $(git -C "$MP5_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null)$( [ -n "$(git -C "$MP5_ROOT" status --porcelain --untracked-files=no 2>/dev/null)" ] && echo " (tracked files modified)")
-- max_steps ${MAX_STEPS}, per-episode timeout ${EPISODE_TIMEOUT}s
+- max_steps ${MAX_STEPS}, per-episode timeout ${EPISODE_TIMEOUT}s, default answer_method ${ANSWER_METHOD}
+- Context profiles: \`${CONTEXT_PROFILES}\`$( [ -r "$CONTEXT_PROFILES" ] && echo " (sha256 $(sha256sum "$CONTEXT_PROFILES" | cut -c1-12))")
 EOF
 
 # ------------------------------------------------------------------ checks (before MineLLM)
@@ -154,48 +178,67 @@ say "- OPENAI_API_KEY: present (value not shown)"
 [ -n "$TASK_LIST" ] || fail "TASK_LIST is not set. Export TASK_LIST=<file with 'task.json seed' lines> before sbatch."
 [ -r "$TASK_LIST" ] || fail "TASK_LIST not readable: $TASK_LIST"
 cp "$TASK_LIST" "$RUN_DIR/task_list.txt"
-for f in "$SIF" "$ENV_FILE" "$BASE_CONFIG" "$MP5_ROOT/slurm/minellm_server.sh" \
+for f in "$SIF" "$ENV_FILE" "$BASE_CONFIG" "$MP5_ROOT/slurm/minellm_server.sh" "$MP5_ROOT/tools/episode_config.py" \
          "$MP5_ROOT/tools/integration_batch_summary.py" "$MP5_ROOT/tools/subgoal_report.py"; do
     [ -r "$f" ] || fail "missing or unreadable: $f"
 done
 command -v singularity >/dev/null || fail "singularity not found on $(node_name)"
 
 # Parse the list. Every line is checked before any GPU time is spent.
-TASKS=(); SEEDS=(); NAMES=(); SOURCES=()
-declare -A NAME_PATH=()
+TASKS=(); SEEDS=(); NAMES=(); SOURCES=(); METHODS=(); BIOMES=(); CONFIGS=(); ENVSETS=()
+declare -A NAME_PATH=() SEEN=()
 lineno=0; bad=0
 while IFS= read -r raw || [ -n "$raw" ]; do
     lineno=$((lineno + 1))
     line=${raw%%#*}
-    read -r path seed extra <<< "$line"
+    read -r path seed opts <<< "$line"
     [ -z "${path:-}" ] && continue
-    if [ -z "${seed:-}" ] || [ -n "${extra:-}" ] || ! [[ "$seed" =~ ^[0-9]+$ ]]; then
-        say "- **List line $lineno is invalid** (expected '<task json> <integer seed>'): \`$raw\`"; bad=1; continue
+    if [ -z "${seed:-}" ] || ! [[ "$seed" =~ ^[0-9]+$ ]]; then
+        say "- **List line $lineno is invalid** (expected '<task json> <integer seed> [method=..] [biome=..]'): \`$raw\`"; bad=1; continue
     fi
+    method=$ANSWER_METHOD; biome=""; optbad=0
+    for o in $opts; do
+        case "$o" in
+            method=active|method=caption) method=${o#method=} ;;
+            biome=?*) biome=${o#biome=} ;;
+            *) optbad=1 ;;
+        esac
+    done
+    if [ "$optbad" = 1 ]; then say "- **List line $lineno: unknown option** (allowed: method=active|caption, biome=<name>): \`$raw\`"; bad=1; continue; fi
     if [ ! -r "$path" ]; then say "- **List line $lineno: task file not readable:** \`$path\`"; bad=1; continue; fi
     if ! python3 -I -c 'import json,sys; t=json.load(open(sys.argv[1])); assert isinstance(t,list) and t' "$path" 2>/dev/null; then
         say "- **List line $lineno: not a non-empty JSON task list:** \`$path\`"; bad=1; continue
     fi
-    case "/$path/" in */process/*) ;; *) say "- **List line $lineno: path has no 'process' directory; success would not be checked:** \`$path\`"; bad=1; continue ;; esac
+    case "/$path/" in */process/*|*/creative/*) ;; *) say "- **List line $lineno: path has no 'process' or 'creative' directory; run_agent.py would not know the task kind:** \`$path\`"; bad=1; continue ;; esac
     name=$(basename "$path" .json)
+    [ "$method" != active ] || [ -n "$opts" ] && name="${name}_${method}"
+    [ -n "$biome" ] && name="${name}_${biome}"
     # Two different files with the same basename get distinct output directories.
     if [ -n "${NAME_PATH[$name]:-}" ] && [ "${NAME_PATH[$name]}" != "$path" ]; then
         name="${name}_$(sha256sum "$path" | cut -c1-8)"
     fi
     NAME_PATH[$name]=$path
+    if [ -n "${SEEN[$name/$seed]:-}" ]; then say "- **List line $lineno repeats an episode** ($name seed $seed): \`$raw\`"; bad=1; continue; fi
+    SEEN[$name/$seed]=1
+    cfg=$CONFIG_DIR/${name}_${seed}.json
+    if ! envset=$(python3 -I "$MP5_ROOT/tools/episode_config.py" "$BASE_CONFIG" "$MAX_STEPS" "$path" "$cfg" \
+                  --profiles "$CONTEXT_PROFILES" ${biome:+--biome "$biome"} 2>&1); then
+        say "- **List line $lineno: config error:** $envset"; bad=1; continue
+    fi
     pdir=$(dirname "$(dirname "$path")")
     if [ -f "$pdir/validation.json" ]; then src="parser:$(basename "$pdir")"
     elif [[ "$path" == "$MP5_ROOT"/* ]]; then src="repo:${path#"$MP5_ROOT"/}"
     else src="file"; fi
     TASKS+=("$path"); SEEDS+=("$seed"); NAMES+=("$name"); SOURCES+=("$src")
+    METHODS+=("$method"); BIOMES+=("$biome"); CONFIGS+=("$cfg"); ENVSETS+=("$envset")
 done < "$TASK_LIST"
 if [ "$bad" -ne 0 ]; then TASKS=(); fail "TASK_LIST has invalid lines (see above); nothing was run."; fi
 [ "${#TASKS[@]}" -gt 0 ] || fail "TASK_LIST has no episodes."
 
 say ""; say "## Episodes planned (${#TASKS[@]}) from \`$TASK_LIST\`"; say ""
-say "| # | task | source | seed | sha256 (first 12) |"; say "|---|---|---|---|---|"
+say "| # | task | source | seed | method | context settings | sha256 (first 12) |"; say "|---|---|---|---|---|---|---|"
 for i in "${!TASKS[@]}"; do
-    say "| $((i + 1)) | ${NAMES[$i]} | ${SOURCES[$i]} | ${SEEDS[$i]} | \`$(sha256sum "${TASKS[$i]}" | cut -c1-12)\` |"
+    say "| $((i + 1)) | ${NAMES[$i]} | ${SOURCES[$i]} | ${SEEDS[$i]} | ${METHODS[$i]} | \`${ENVSETS[$i]}\` | \`$(sha256sum "${TASKS[$i]}" | cut -c1-12)\` |"
 done
 
 code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 https://openrouter.ai/api/v1/models || true)
@@ -228,9 +271,7 @@ say "- OpenRouter key check (\`GET /api/v1/key\`): $keycheck"
 case "$keycheck" in FAIL*) fail "OpenRouter rejected OPENAI_API_KEY: $keycheck" ;; esac
 [ "$code" = "200" ] || fail "cannot reach openrouter.ai from $(node_name) (HTTP $code)"
 
-sed -E "s/^([[:space:]]+max_steps:)[[:space:]]*[0-9]+/\1 $MAX_STEPS/" "$BASE_CONFIG" > "$CONFIG"
-grep -Eq "^[[:space:]]+max_steps:[[:space:]]*$MAX_STEPS\$" "$CONFIG" || fail "could not set max_steps in $CONFIG"
-say "- Config: \`$BASE_CONFIG\` copied to \`$CONFIG\` with eval.max_steps=$MAX_STEPS"
+say "- Config: \`$BASE_CONFIG\` + eval.max_steps=$MAX_STEPS + context settings, one file per episode in \`$CONFIG_DIR/\`"
 
 # ------------------------------------------------------------------ MineLLM (once)
 # shellcheck source=slurm/minellm_server.sh
@@ -257,6 +298,19 @@ else
 fi
 say "- URL: $MINELLM_URL"
 
+if [ "$CAPTION_PREFLIGHT" = 1 ]; then
+    log "caption pre-check on $PREFLIGHT_IMAGES"
+    say ""
+    if python3 -I "$MP5_ROOT/tools/caption_preflight.py" "$PREFLIGHT_IMAGES" --url "$MINELLM_URL" \
+           > "$RUN_DIR/caption_preflight.md" 2>&1; then
+        cat "$RUN_DIR/caption_preflight.md" >> "$SUMMARY"
+    else
+        cat "$RUN_DIR/caption_preflight.md" >> "$SUMMARY"
+        say "- **WARNING: caption pre-check had failed requests; episodes still run.**"
+    fi
+    say ""
+fi
+
 prev=$(mem_avail_gb); settled=0
 for _ in $(seq 1 15); do
     sleep 20; cur=$(mem_avail_gb)
@@ -268,7 +322,7 @@ say "- Host MemAvailable: ${MEM_BEFORE} GB before MineLLM, $(mem_avail_gb) GB be
 # ------------------------------------------------------------------ episodes
 say ""; say "## Episode log"; say ""
 for i in "${!TASKS[@]}"; do
-    task=${TASKS[$i]} seed=${SEEDS[$i]} name=${NAMES[$i]} src=${SOURCES[$i]}
+    task=${TASKS[$i]} seed=${SEEDS[$i]} name=${NAMES[$i]} src=${SOURCES[$i]} method=${METHODS[$i]} cfg=${CONFIGS[$i]}
     ep_root=$RUN_DIR/episodes/$name
     out_dir=$ep_root/$seed
     events=$ep_root/${seed}.events.jsonl
@@ -276,12 +330,12 @@ for i in "${!TASKS[@]}"; do
     mkdir -p "$ep_root"
     remaining=$(( DEADLINE - $(date +%s) - END_RESERVE ))
     if [ "$STOP_REQUESTED" = 1 ]; then
-        printf '%s\t%s\t%s\t%s\tnot_run\t\t\t\t\n' "$name" "$task" "$src" "$seed" >> "$MANIFEST"
+        row "$i" not_run "" "" "" ""
         say "- $((i + 1)). $name seed $seed: **not run** (MineLLM stopped earlier)"
         NEXT=$((i + 1)); continue
     fi
     if [ "$remaining" -lt "$MIN_EPISODE_TIME" ]; then
-        printf '%s\t%s\t%s\t%s\tskipped_no_time\t\t\t\t\n' "$name" "$task" "$src" "$seed" >> "$MANIFEST"
+        row "$i" skipped_no_time "" "" "" ""
         say "- $((i + 1)). $name seed $seed: **skipped** (${remaining}s left before the ${END_RESERVE}s reserve)"
         NEXT=$((i + 1)); continue
     fi
@@ -299,15 +353,15 @@ for i in "${!TASKS[@]}"; do
         export MP5="$2" PYTHONPATH="$2" ANONYMIZED_TELEMETRY=False
         cd "$2/MP5_agent/agent" || exit 91
         exec xvfb-run -a python run_agent.py --config "$3" --task "$4" --seed "$5" --out_dir "$6" \
-          --mllm_url "$7" --answer_model mllm --answer_method active
-      ' _ "$ENV_FILE" "$MP5_ROOT" "$CONFIG" "$task" "$seed" "$out_dir" "$MINELLM_URL" \
+          --mllm_url "$7" --answer_model mllm --answer_method "$8"
+      ' _ "$ENV_FILE" "$MP5_ROOT" "$cfg" "$task" "$seed" "$out_dir" "$MINELLM_URL" "$method" \
       > "$stdout_log" 2>&1 < /dev/null &
     EP_PID=$!
     wait "$EP_PID"; rc=$?
     EP_PID=""
     wall=$(( $(date +%s) - t0 ))
     status=done; [ "$rc" = 124 ] && status=agent_timeout
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$task" "$src" "$seed" "$status" "$rc" "$wall" "$events" "$stdout_log" >> "$MANIFEST"
+    row "$i" "$status" "$rc" "$wall" "$events" "$stdout_log"
     NEXT=$((i + 1))
     outcome=$(python3 -I -c '
 import json,sys

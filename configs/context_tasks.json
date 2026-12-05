@@ -1,0 +1,364 @@
+{
+ "_comment": "Table 3 context tasks: MineDojo settings per task (read by tools/episode_config.py) and conditions for automatic pre-judging (tools/context_checks.py). env keys are config.env keys read by MP5_agent/agent/run_agent.py. Day = /time set 6000 with time frozen; night = start_at_night (time 18000) with time frozen. Tasks with rotate_biome take biome=<name> per episode from the task list.",
+ "rotation_biomes": [
+  "plains",
+  "forest",
+  "birch_forest",
+  "flower_forest",
+  "taiga",
+  "savanna",
+  "swampland",
+  "roofed_forest",
+  "extreme_hills",
+  "sunflower_plains"
+ ],
+ "rotation_note": "Our choice of 10 grassy biomes where trees, grass, cows and pigs occur; the paper's list is not in the code.",
+ "aliases": {
+  "tree": [
+   "log",
+   "log2",
+   "leaves",
+   "leaves2",
+   "wood"
+  ],
+  "grass": [
+   "tallgrass",
+   "grass",
+   "double_plant"
+  ],
+  "water": [
+   "water",
+   "flowing_water"
+  ],
+  "pig": [
+   "pig"
+  ],
+  "cow": [
+   "cow"
+  ]
+ },
+ "day_sun_brightness_min": 0.5,
+ "biome_ids": {
+  "12": "ice_plains",
+  "140": "ice_plains_spikes",
+  "30": "cold_taiga",
+  "158": "cold_taiga_m",
+  "11": "frozen_river",
+  "26": "cold_beach",
+  "3": "extreme_hills",
+  "131": "extreme_hills_m",
+  "34": "extreme_hills_plus",
+  "162": "extreme_hills_plus_m",
+  "5": "taiga",
+  "133": "taiga_m",
+  "32": "mega_taiga",
+  "160": "mega_spruce_taiga",
+  "25": "stone_beach",
+  "1": "plains",
+  "129": "sunflower_plains",
+  "4": "forest",
+  "132": "flower_forest",
+  "27": "birch_forest",
+  "155": "birch_forest_m",
+  "29": "roofed_forest",
+  "157": "roofed_forest_m",
+  "6": "swampland",
+  "134": "swampland_m",
+  "21": "jungle",
+  "149": "jungle_m",
+  "23": "jungle_edge",
+  "151": "jungle_edge_m",
+  "7": "river",
+  "16": "beach",
+  "14": "mushroom_island",
+  "15": "mushroom_island_shore",
+  "2": "desert",
+  "130": "desert_m",
+  "35": "savanna",
+  "163": "savanna_m",
+  "37": "mesa",
+  "165": "mesa_bryce",
+  "38": "mesa_plateau_f",
+  "166": "mesa_plateau_f_m",
+  "36": "savanna_plateau",
+  "39": "mesa_plateau",
+  "164": "savanna_plateau_m",
+  "167": "mesa_plateau_m",
+  "0": "ocean",
+  "24": "deep_ocean",
+  "13": "ice_mountains",
+  "17": "desert_hills",
+  "18": "forest_hills",
+  "19": "taiga_hills",
+  "22": "jungle_hills",
+  "28": "birch_forest_hills",
+  "31": "cold_taiga_hills",
+  "33": "mega_taiga_hills",
+  "156": "tall_birch_hills",
+  "161": "mega_spruce_taiga_hills",
+  "128": "plains_m",
+  "10": "frozen_ocean",
+  "20": "extreme_hills_edge",
+  "9": "the_end",
+  "8": "nether",
+  "127": "the_void"
+ },
+ "tasks": {
+  "1-1": {
+   "env": {},
+   "rotate_biome": true,
+   "check": {
+    "target": "tree"
+   }
+  },
+  "1-2": {
+   "env": {},
+   "rotate_biome": true,
+   "check": {
+    "target": "grass"
+   }
+  },
+  "1-3": {
+   "env": {},
+   "rotate_biome": true,
+   "check": {
+    "target": "cow"
+   }
+  },
+  "1-4": {
+   "env": {},
+   "rotate_biome": true,
+   "check": {
+    "target": "pig"
+   }
+  },
+  "2-1": {
+   "env": {
+    "specified_biome": "forest"
+   },
+   "rotate_biome": false,
+   "check": {
+    "target": "tree",
+    "biome": [
+     "forest"
+    ]
+   }
+  },
+  "2-2": {
+   "env": {},
+   "rotate_biome": true,
+   "check": {
+    "target": "grass",
+    "near": [
+     "pig"
+    ]
+   }
+  },
+  "2-3": {
+   "env": {
+    "specified_biome": "desert",
+    "initial_mobs": [
+     "cow",
+     "cow",
+     "cow"
+    ],
+    "initial_mob_spawn_range_low": [
+     -8,
+     1,
+     -8
+    ],
+    "initial_mob_spawn_range_high": [
+     8,
+     1,
+     8
+    ]
+   },
+   "rotate_biome": false,
+   "check": {
+    "target": "cow",
+    "biome": [
+     "desert"
+    ]
+   },
+   "note": "Cows do not spawn naturally in desert; 3 cows are spawned near the start (deviation)."
+  },
+  "2-4": {
+   "env": {
+    "start_at_night": true,
+    "allow_time_passage": false
+   },
+   "rotate_biome": true,
+   "check": {
+    "target": "pig",
+    "time": "night"
+   }
+  },
+  "3-1": {
+   "env": {
+    "specified_biome": "forest",
+    "start_at_night": true,
+    "allow_time_passage": false
+   },
+   "rotate_biome": false,
+   "check": {
+    "target": "tree",
+    "biome": [
+     "forest"
+    ],
+    "time": "night"
+   }
+  },
+  "3-2": {
+   "env": {
+    "specified_biome": "plains"
+   },
+   "rotate_biome": false,
+   "check": {
+    "target": "grass",
+    "near": [
+     "pig"
+    ],
+    "biome": [
+     "plains"
+    ]
+   }
+  },
+  "3-3": {
+   "env": {
+    "specified_biome": "desert",
+    "start_time": 6000,
+    "allow_time_passage": false,
+    "initial_mobs": [
+     "cow",
+     "cow",
+     "cow"
+    ],
+    "initial_mob_spawn_range_low": [
+     -8,
+     1,
+     -8
+    ],
+    "initial_mob_spawn_range_high": [
+     8,
+     1,
+     8
+    ]
+   },
+   "rotate_biome": false,
+   "check": {
+    "target": "cow",
+    "biome": [
+     "desert"
+    ],
+    "time": "day"
+   },
+   "note": "Cows spawned near the start (deviation); daytime via /time set 6000."
+  },
+  "3-4": {
+   "env": {
+    "start_at_night": true,
+    "allow_time_passage": false,
+    "initial_weather": "rain"
+   },
+   "rotate_biome": true,
+   "check": {
+    "target": "pig",
+    "time": "night",
+    "weather": "rain"
+   }
+  },
+  "4-1": {
+   "env": {
+    "specified_biome": "forest",
+    "start_at_night": true,
+    "allow_time_passage": false,
+    "initial_weather": "clear"
+   },
+   "rotate_biome": false,
+   "check": {
+    "target": "tree",
+    "biome": [
+     "forest"
+    ],
+    "time": "night",
+    "weather": "clear"
+   }
+  },
+  "4-2": {
+   "env": {
+    "specified_biome": "plains",
+    "start_time": 6000,
+    "allow_time_passage": false
+   },
+   "rotate_biome": false,
+   "check": {
+    "target": "grass",
+    "near": [
+     "pig"
+    ],
+    "biome": [
+     "plains"
+    ],
+    "time": "day"
+   }
+  },
+  "4-3": {
+   "env": {
+    "specified_biome": "desert",
+    "start_time": 6000,
+    "allow_time_passage": false,
+    "initial_weather": "clear",
+    "initial_mobs": [
+     "cow",
+     "cow",
+     "cow"
+    ],
+    "initial_mob_spawn_range_low": [
+     -8,
+     1,
+     -8
+    ],
+    "initial_mob_spawn_range_high": [
+     8,
+     1,
+     8
+    ]
+   },
+   "rotate_biome": false,
+   "check": {
+    "target": "cow",
+    "near": [
+     "water"
+    ],
+    "biome": [
+     "desert"
+    ],
+    "time": "day",
+    "weather": "clear"
+   },
+   "note": "Cows spawned near the start (deviation).",
+   "unsupported": "'near the water' cannot be set; depends on the world seed."
+  },
+  "4-4": {
+   "env": {
+    "specified_biome": "plains",
+    "start_time": 6000,
+    "allow_time_passage": false,
+    "initial_weather": "clear"
+   },
+   "rotate_biome": false,
+   "check": {
+    "target": "pig",
+    "near": [
+     "grass"
+    ],
+    "biome": [
+     "plains"
+    ],
+    "time": "day",
+    "weather": "clear",
+    "bright": true
+   }
+  }
+ }
+}

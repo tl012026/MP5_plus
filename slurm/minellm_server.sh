@@ -19,6 +19,9 @@
 #                     (requirements/minellm_env.freeze.txt), run on the host, not in a container
 #   MINELLM_LOG_DIR   where the server log goes (must be writable)
 #   MINELLM_READY_TIMEOUT  seconds to wait for the port (default 1800)
+#   MINELLM_DELTA     optional MineLLM delta checkpoint (pytorch_model.pt); passed as
+#                     --delta_ckpt_path. Unset: the server's default
+#                     ../ckpt/Mine_52k_Vicuna_13b_v1.5_epoch_3_mlp2x_gelu/pytorch_model.pt
 #
 # Sets: MINELLM_PID, MINELLM_LOG, MINELLM_URL, MINELLM_READY_SECONDS.
 # Functions return non-zero on failure and never call exit, so the caller decides.
@@ -28,6 +31,7 @@ MP5_ROOT=${MP5_ROOT:-$HOME/MP5_plus}
 MINELLM_ENV=${MINELLM_ENV:-/scratch/wz2999/env/minellm_env}
 MINELLM_LOG_DIR=${MINELLM_LOG_DIR:-/scratch/wz2999/logs}
 MINELLM_READY_TIMEOUT=${MINELLM_READY_TIMEOUT:-1800}
+MINELLM_DELTA=${MINELLM_DELTA:-}
 MINELLM_PORT=25541   # hard-coded in mllm_api_mc_v1.5.py; changing it here does not move the server
 MINELLM_SRC=${MINELLM_SRC:-$MP5_ROOT/LAMM/src}
 MINELLM_URL="http://127.0.0.1:${MINELLM_PORT}/image"
@@ -52,6 +56,9 @@ minellm_start() {
              "$MINELLM_SRC/../model_zoo/mineclip_ckpt/mineclip_image_encoder_vit-B_196tokens.pth"; do
         [ -r "$f" ] || { _minellm_msg "missing or unreadable: $f"; return 1; }
     done
+    if [ -n "$MINELLM_DELTA" ] && [ ! -r "$MINELLM_DELTA" ]; then
+        _minellm_msg "MINELLM_DELTA not readable: $MINELLM_DELTA"; return 1
+    fi
     if [ -n "$MINELLM_PID" ] && kill -0 "$MINELLM_PID" 2>/dev/null; then
         _minellm_msg "already running (pid $MINELLM_PID)"; return 1
     fi
@@ -66,10 +73,10 @@ minellm_start() {
     MINELLM_PID=$(
         cd "$MINELLM_SRC" || exit 1
         PATH="$MINELLM_ENV/bin:$PATH" PYTHONUNBUFFERED=1 \
-            setsid nohup python mllm_api_mc_v1.5.py > "$MINELLM_LOG" 2>&1 < /dev/null &
+            setsid nohup python mllm_api_mc_v1.5.py ${MINELLM_DELTA:+--delta_ckpt_path "$MINELLM_DELTA"} > "$MINELLM_LOG" 2>&1 < /dev/null &
         echo $!
     ) || { _minellm_msg "cannot cd to $MINELLM_SRC"; return 1; }
-    _minellm_msg "started pid $MINELLM_PID, log $MINELLM_LOG"
+    _minellm_msg "started pid $MINELLM_PID, log $MINELLM_LOG, delta ${MINELLM_DELTA:-server default}"
 }
 
 # Wait until 127.0.0.1:$MINELLM_PORT accepts a TCP connection.
