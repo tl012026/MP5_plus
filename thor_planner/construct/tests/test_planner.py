@@ -53,6 +53,19 @@ def test_parse_failures_become_empty_or_explore():
     assert len(planner.parse_localize(json.dumps(many))) == 3
 
 
+def test_bbox_convention_follows_the_ground_truth_mask():
+    pixels = [{"bbox_2d": [100, 100, 300, 400], "distance": "near"}]
+    assert planner.convention_for_frame(pixels, 960, 720, 50000) == "pixels"
+    assert planner.convention_for_frame(pixels, 960, 720, 10000) == "norm1000"
+    assert planner.convention_for_frame(pixels, 960, 720, 70000) is None
+    frames = [
+        {"objects": pixels, "width": 960, "height": 720, "gt_pixels": 50000},
+        {"objects": pixels, "width": 960, "height": 720, "gt_pixels": 10000},
+    ]
+    assert planner.convention_from_frames(frames) is None
+    assert planner.convention_from_frames([frames[0], dict(frames[0])]) == "pixels"
+
+
 def test_bbox_scale_is_unset():
     assert planner.BBOX_SCALE is None
     try:

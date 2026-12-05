@@ -43,6 +43,44 @@ def box_center_x(box, width):
     raise RuntimeError("BBOX_SCALE is unset")
 
 
+def _pixel_box(box, width, height, scale):
+    x1, y1, x2, y2 = [float(value) for value in box]
+    if scale == "norm1000":
+        if max(x1, y1, x2, y2) > 1000.0:
+            return None
+        x1, x2 = x1 / 1000.0 * width, x2 / 1000.0 * width
+        y1, y2 = y1 / 1000.0 * height, y2 / 1000.0 * height
+    if min(x1, y1) < -1.0 or x2 > width + 1.0 or y2 > height + 1.0:
+        return None
+    return max(0.0, x2 - x1) * max(0.0, y2 - y1)
+
+
+def convention_for_frame(objects, width, height, gt_pixels):
+    """Pick pixels or norm1000 by which box still contains the ground-truth mask."""
+    if not objects or gt_pixels <= 0:
+        return None
+    votes = []
+    for obj in objects:
+        areas = {}
+        for scale in ("pixels", "norm1000"):
+            area = _pixel_box(obj["bbox_2d"], width, height, scale)
+            if area is not None and area + 1e-6 >= float(gt_pixels):
+                areas[scale] = area
+        if not areas:
+            continue
+        votes.append(min(areas, key=lambda scale: (areas[scale] - gt_pixels, scale)))
+    if not votes or len(set(votes)) != 1:
+        return None
+    return votes[0]
+
+
+def convention_from_frames(frames):
+    scales = [convention_for_frame(item["objects"], item["width"], item["height"], item["gt_pixels"]) for item in frames]
+    if not scales or any(scale is None for scale in scales) or len(set(scales)) != 1:
+        return None
+    return scales[0]
+
+
 def _json_object(raw):
     start = (raw or "").find("{")
     if start < 0:

@@ -94,6 +94,9 @@ def main():
         print(f"localize_{index}_reasoning_nonempty", thinking, flush=True)
         objects = parse_localize(raw)
         image = Image.open(frame)
+        (args.out / f"localize_{index}.json").write_text(json.dumps({
+            "frame": str(frame), "objects": objects, "width": image.size[0], "height": image.size[1],
+        }))
         dest = args.out / f"localize_{index}.jpg"
         overlay(image, objects, dest)
         print(f"overlay_{index}", dest.name, flush=True)

@@ -2,27 +2,64 @@
 #SBATCH --job-name=planner-8b
 #SBATCH --account=<SLURM_ACCOUNT>
 #SBATCH --partition=<partition>
-#SBATCH --gres=gpu:1
-#SBATCH -c 8
-#SBATCH --mem=48G
-#SBATCH --time=01:00:00
+#SBATCH -c 4
+#SBATCH --mem=8G
+#SBATCH --time=01:30:00
 #SBATCH -o <LOG_DIR>/planner_8b_%j.out
 #SBATCH -e <LOG_DIR>/planner_8b_%j.err
 set -eo pipefail
-trap 'pkill -f "vllm serve" || true' EXIT
-export HF_HOME='<HF_HOME>' TMPDIR='<TMPDIR>'
-export VLM_BASE_URL=http://127.0.0.1:8000/v1 VLM_API_KEY=EMPTY
-export VLM_MODEL=qwen3-vl-8b
-nvidia-smi --query-gpu=name,memory.total --format=csv
-source '<CONDA_SH>'
-conda activate '<VLLM_ENV>'
-vllm serve '<MODEL_PATH>' --served-model-name qwen3-vl-8b --host 127.0.0.1 --port 8000 --max-model-len 16384 --gpu-memory-utilization 0.8 --limit-mm-per-prompt '{"image": 2, "video": 0}' > '<LOG_DIR>/vllm_planner_8b.log' 2>&1 &
-timeout 900 bash -c 'until curl -sf http://127.0.0.1:8000/health > /dev/null; do sleep 10; done'
-curl -sf http://127.0.0.1:8000/v1/models
+set -a
+source ~/.openrouter_env
+set +a
+export VLM_MODEL=qwen/qwen3-vl-8b-instruct
+export LD_LIBRARY_PATH='<THOR_LIB>'
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 cd '<RUN_COPY>'
 git log -n 1 --oneline
 mkdir -p '<RUN_DIR>/probe_out'
 '<THOR_PYTHON>' -u '<RUN_COPY>/thor_planner/construct/probe_planner.py' --frames '<FRAME_MUG>' '<FRAME_LAPTOP>' --categories mug laptop --out '<RUN_DIR>/probe_out' > '<RUN_DIR>/probe_raw.txt'
+cd '<RUN_COPY>/thor_planner/construct'
+'<THOR_PYTHON>' -u - <<'PY'
+import json
+import sys
+from pathlib import Path
+
+import planner
+
+root = Path("<RUN_DIR>")
+episodes = Path("<EPISODES>")
+frames = []
+for path in sorted((root / "probe_out").glob("localize_*.json")):
+    row = json.loads(path.read_text())
+    frame = Path(row["frame"])
+    episode_id = frame.parent.name
+    rel = "frames/" + episode_id + "/" + frame.name
+    gt_pixels = None
+    with episodes.open(encoding="utf-8") as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            episode = json.loads(line)
+            if episode.get("id") != episode_id:
+                continue
+            for step in episode.get("steps") or []:
+                if step.get("frame") == rel:
+                    gt_pixels = (step.get("roles") or {}).get("target", {}).get("px")
+            break
+    if not gt_pixels:
+        sys.exit("bbox convention unset")
+    frames.append({
+        "objects": row["objects"],
+        "width": row["width"],
+        "height": row["height"],
+        "gt_pixels": gt_pixels,
+    })
+scale = planner.convention_from_frames(frames)
+if scale not in ("pixels", "norm1000"):
+    sys.exit("bbox convention unset")
+(root / "bbox_convention.json").write_text(json.dumps({"scale": scale}) + "\n")
+print("bbox_convention", scale, flush=True)
+PY
 '<THOR_PYTHON>' -u - <<'PY'
 import json
 from pathlib import Path
@@ -33,4 +70,4 @@ doc = {"cell_index": index, "counts": [{"room": cell["room"], "level": cell["lev
 Path("<RUN_DIR>/cell.json").write_text(json.dumps(doc) + "\n")
 PY
 cd '<RUN_COPY>/thor_planner'
-'<THOR_PYTHON>' -u -m construct.run_batch_eval --cells '<RUN_DIR>/cell.json' --configs gt fixed gated_only gated_approach --out-dir '<RUN_DIR>' --model qwen3-vl-8b
+'<THOR_PYTHON>' -u -m construct.run_batch_eval --cells '<RUN_DIR>/cell.json' --configs gt fixed gated_only gated_approach gated_planner --bbox-convention '<RUN_DIR>/bbox_convention.json' --out-dir '<RUN_DIR>' --model qwen/qwen3-vl-8b-instruct

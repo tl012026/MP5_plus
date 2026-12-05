@@ -446,6 +446,7 @@ def main(argv=None):
     p.add_argument("--summarize-only", action="store_true")
     p.add_argument("--no-thinking", action="store_true")
     p.add_argument("--configs", nargs="+")
+    p.add_argument("--bbox-convention", type=Path)
     args = p.parse_args(argv)
     if args.configs:
         missing = [name for name in args.configs if name not in CONFIGS]
@@ -454,6 +455,14 @@ def main(argv=None):
         chosen = {name: CONFIGS[name] for name in args.configs}
         CONFIGS.clear()
         CONFIGS.update(chosen)
+    if "gated_planner" in CONFIGS:
+        if args.bbox_convention is None:
+            p.error("gated_planner needs --bbox-convention")
+        chosen_scale = json.loads(args.bbox_convention.read_text(encoding="utf-8")).get("scale")
+        if chosen_scale not in ("pixels", "norm1000"):
+            p.error("bbox convention is unset")
+        import planner as planner_mod
+        planner_mod.BBOX_SCALE = chosen_scale
     if args.cells is None and not args.seeds:
         p.error("pass --cells or --seeds")
     if args.seeds and len(set(args.seeds)) != len(args.seeds):
