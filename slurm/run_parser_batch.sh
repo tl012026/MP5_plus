@@ -25,7 +25,8 @@
 #   report.md, report.csv     from tools/parser_batch_report.py
 #   runnable_tasks.txt        "<task.json> 10001" lines, a starting TASK_LIST
 #
-# Variables: MP5_ROOT, SIF, ENV_FILE (its MP5 is ignored), KNOWLEDGE, OUT_ROOT, BATCH_DIR,
+# Variables: CONFIG (default configs/openrouter.yaml; models.parser is used if present, else
+# models.planner), MP5_ROOT, SIF, ENV_FILE (its MP5 is ignored), KNOWLEDGE, OUT_ROOT, BATCH_DIR,
 # GOAL_TIMEOUT (seconds per goal, default 300).
 set -uo pipefail
 
@@ -33,6 +34,7 @@ MP5_ROOT=${MP5_ROOT:-$HOME/MP5_plus}
 SIF=${SIF:-/scratch/wz2999/archive/minedojo.sif}
 ENV_FILE=${ENV_FILE:-/scratch/wz2999/mp5_env.sh}
 KNOWLEDGE=${KNOWLEDGE:-$MP5_ROOT/MP5_agent/agent/knowledge/process.json}
+CONFIG=${CONFIG:-$MP5_ROOT/configs/openrouter.yaml}
 OUT_ROOT=${OUT_ROOT:-/scratch/wz2999/integration_test}
 BATCH_DIR=${BATCH_DIR:-$OUT_ROOT/parser_batch_$(date +%Y%m%d_%H%M%S)}
 GOAL_TIMEOUT=${GOAL_TIMEOUT:-300}
@@ -43,7 +45,7 @@ redact() { sed -E 's/(sk-[A-Za-z0-9_-]{4})[A-Za-z0-9_-]{8,}/\1<redacted>/g; s/(B
 
 # ------------------------------------------------------------------ checks
 [ -n "${OPENAI_API_KEY:-}" ] || die "OPENAI_API_KEY is not set in this shell (value not shown)."
-for f in "$SIF" "$ENV_FILE" "$KNOWLEDGE" "$MP5_ROOT/tools/parse_task.py" "$MP5_ROOT/tools/parser_batch_report.py"; do
+for f in "$SIF" "$ENV_FILE" "$KNOWLEDGE" "$CONFIG" "$MP5_ROOT/tools/parse_task.py" "$MP5_ROOT/tools/parser_batch_report.py"; do
     [ -r "$f" ] || die "missing or unreadable: $f"
 done
 [ -z "$GOALS_FILE" ] || [ -r "$GOALS_FILE" ] || die "goals file not readable: $GOALS_FILE"
@@ -100,10 +102,11 @@ else:
 for q, i in goals:
     print(f"{q}\t{i}")
 PY
-model=$(sed -n '/^  planner:/,/model_name/p' "$MP5_ROOT/configs/openrouter.yaml" | sed -n 's/.*model_name:[[:space:]]*//p' | head -1)
+role=planner; grep -q '^  parser:' "$CONFIG" && role=parser
+model=$(sed -n "/^  $role:/,/model_name/p" "$CONFIG" | sed -n 's/.*model_name:[[:space:]]*//p' | head -1)
 python3 -I - "$BATCH_DIR/meta.json" "$KNOWLEDGE" "$(sha256sum "$KNOWLEDGE" | cut -d' ' -f1)" \
     "$(git -C "$MP5_ROOT" rev-parse --short HEAD 2>/dev/null) on $(git -C "$MP5_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null)" \
-    "${model:-planner model in configs/openrouter.yaml}" <<'PY'
+    "${model:-unknown} ($role in $CONFIG)" <<'PY'
 import json, sys
 json.dump({"knowledge": sys.argv[2], "knowledge_sha256": sys.argv[3], "repo_commit": sys.argv[4], "model": sys.argv[5]},
           open(sys.argv[1], "w"), indent=2)
@@ -112,7 +115,7 @@ PY
 n_goals=$(wc -l < "$BATCH_DIR/goals.raw")
 [ "$n_goals" -gt 0 ] || die "no goals"
 echo "Parser batch: $n_goals goals -> $BATCH_DIR"
-echo "Knowledge: $KNOWLEDGE; repo $(git -C "$MP5_ROOT" rev-parse --short HEAD 2>/dev/null); model ${model:-?}"
+echo "Knowledge: $KNOWLEDGE; repo $(git -C "$MP5_ROOT" rev-parse --short HEAD 2>/dev/null); model ${model:-?} ($role in $CONFIG)"
 
 # ------------------------------------------------------------------ run
 printf 'slug\titem\tquantity\trc\n' > "$GOALS_TSV"
@@ -131,8 +134,8 @@ while IFS=$'\t' read -r qty item; do
         source "$1" || exit 90
         export MP5="$2" PYTHONPATH="$2" ANONYMIZED_TELEMETRY=False
         cd "$2" || exit 91
-        exec python tools/parse_task.py --out "$3" --request "$4" --goals "$5" --knowledge "$6"
-      ' _ "$ENV_FILE" "$MP5_ROOT" "$out" "$request" "$goals_json" "$KNOWLEDGE" < /dev/null 2>&1 \
+        exec python tools/parse_task.py --out "$3" --request "$4" --goals "$5" --knowledge "$6" --config "$7"
+      ' _ "$ENV_FILE" "$MP5_ROOT" "$out" "$request" "$goals_json" "$KNOWLEDGE" "$CONFIG" < /dev/null 2>&1 \
       | redact > "$out.log"
     rc=${PIPESTATUS[0]}
     printf '%s\t%s\t%s\t%s\n' "$slug" "$item" "$qty" "$rc" >> "$GOALS_TSV"
