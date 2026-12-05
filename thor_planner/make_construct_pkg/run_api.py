@@ -1,9 +1,5 @@
 """Run Qwen3-VL-8B-Instruct via OpenRouter on a questions.jsonl (single-turn, one image + one question).
 
-usage (on Torch, from /scratch/yh5847/ai2thor_mp5):
-  set -a; . secrets/openrouter.env; set +a
-  .venv/bin/python run_api.py --questions construct_v2/questions.jsonl --out results/preds_construct_v2.jsonl [--limit 20]
-
 Resumable: ids already in --out are skipped. Failed calls are written with "error" (not scored as wrong).
 """
 import argparse
@@ -95,8 +91,8 @@ def main():
                 nerr += "error" in res
                 cost += res.get("cost") or 0
                 if n % 100 == 0 or n == len(todo):
-                    print(f"{n}/{len(todo)} errors={nerr} cost=${cost:.4f} {time.time() - t0:.0f}s", flush=True)
-    print(f"done: {n} calls, {nerr} errors, cost ${cost:.4f}")
+                    print(f"{n}/{len(todo)} errors={nerr} cost={cost:.4f} {time.time() - t0:.0f}s", flush=True)
+    print(f"done: {n} calls, {nerr} errors, cost {cost:.4f}")
 
 
 if __name__ == "__main__":

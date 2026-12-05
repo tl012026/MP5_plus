@@ -1,4 +1,4 @@
-"""Sequential paired evaluation on Torch. Run as python -m construct.run_batch_eval."""
+"""Sequential paired evaluation. Run as python -m construct.run_batch_eval."""
 
 import argparse
 import csv
@@ -202,7 +202,7 @@ def run_seed(root, seeds, seed, model, runner, mc, cell=None, cell_index=None, a
     try:
         for cfg in pending:
             verifier, approach, use_planner = CONFIGS[cfg]
-            if cfg != "gt":
+            if "gt" in CONFIGS and cfg != "gt":
                 gt_row = read(raw(root, seed, "gt"))
                 if not (valid(gt_row, seed, "gt") and gt_row.get("outcome") == "success"):
                     continue
@@ -419,19 +419,28 @@ def summarize(root, seeds):
 
 
 def run_cell(root, index, cell, model, runner, mc, seeds, no_thinking=False):
-    """Try up to 20 seeds. Later configs run only after gt succeeds."""
+    """Up to 20 attempts. With gt, later configs run only after gt succeeds.
+    Without gt, attempt 0 is used, and the next attempt runs only when the build fails.
+    """
+    needs_gt = "gt" in CONFIGS
     for attempt in range(20):
         seed = cell_seed(index, attempt)
-        gt_row = read(raw(root, seed, "gt"))
-        if gt_row.get("status") == "error":
-            continue
-        if valid(gt_row, seed, "gt") and gt_row.get("outcome") != "success":
-            continue
+        if needs_gt:
+            gt_row = read(raw(root, seed, "gt"))
+            if gt_row.get("status") == "error":
+                continue
+            if valid(gt_row, seed, "gt") and gt_row.get("outcome") != "success":
+                continue
         trial = list(seeds) + [seed]
         run_seed(root, trial, seed, model, runner, mc, cell=cell, cell_index=index, attempt=attempt,
                  no_thinking=no_thinking)
-        gt_row = read(raw(root, seed, "gt"))
-        if valid(gt_row, seed, "gt") and gt_row.get("outcome") == "success":
+        if needs_gt:
+            gt_row = read(raw(root, seed, "gt"))
+            if valid(gt_row, seed, "gt") and gt_row.get("outcome") == "success":
+                seeds.append(seed)
+                return seed
+            continue
+        if (root / "tasks" / f"seed{seed}.json").exists():
             seeds.append(seed)
             return seed
     return None
@@ -471,12 +480,13 @@ def main(argv=None):
             document = json.loads(Path(args.cells).read_text(encoding="utf-8"))
             cells = document["cells"]
             origin = int(document.get("cell_index", 0))
+            listed = document.get("cell_indices")
             winning = []
             if not args.summarize_only:
                 from . import run_min_integrated as runner
                 from generate import mc
                 for offset, cell in enumerate(cells):
-                    index = origin + offset
+                    index = int(listed[offset]) if listed is not None else origin + offset
                     found = run_cell(root, index, cell, args.model, runner, mc, winning,
                                      no_thinking=args.no_thinking)
                     print(f"cell {index} seed {found}", flush=True)
