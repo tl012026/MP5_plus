@@ -41,7 +41,7 @@ def test_summary_covers_only_configs_that_ran(tmp_path):
         assert run_batch_eval.summarize(root, [3000]) == 0
         text = (root / "summary.md").read_text()
         assert "| gated_planner |" in text
-        assert "对比 active" not in text
+        assert "active comparison" not in text
 
         run_batch_eval.CONFIGS.clear()
         run_batch_eval.CONFIGS["active"] = ("active", 0, False)
@@ -55,8 +55,8 @@ def test_summary_covers_only_configs_that_ran(tmp_path):
             (both / "raw" / f"seed1_{cfg}.json").write_text(json.dumps(record))
         assert run_batch_eval.summarize(both, [1]) == 2
         paired = (both / "summary.md").read_text()
-        assert "对比 active" in paired
-        assert "**翻盘成功**" in paired
+        assert "active comparison" in paired
+        assert "**recovered**" in paired
     finally:
         run_batch_eval.CONFIGS.clear()
         run_batch_eval.CONFIGS.update(saved)

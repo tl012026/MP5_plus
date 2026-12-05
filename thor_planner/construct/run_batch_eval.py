@@ -311,7 +311,7 @@ def mean_field(records, key):
 
 def format_metric(value, percent=False):
     if value is None:
-        return "—"
+        return "-"
     return f"{value:.1%}" if percent else f"{value:.2f}"
 
 
@@ -353,7 +353,7 @@ def config_metrics(config, rows):
 
 
 def frequencies(counts):
-    return "、".join(f"{key} × {n}" for key, n in sorted(counts.items())) or "—"
+    return ", ".join(f"{key} x {n}" for key, n in sorted(counts.items())) or "-"
 
 
 def summarize(root, seeds):
@@ -368,10 +368,10 @@ def summarize(root, seeds):
                          for k, v in entry.items()})
     atomic_write(root / "summary.csv", buf.getvalue())
     total = sum(m["completed"] for m in metrics)
-    lines = ["# 批量消融结果", "",
-             f"有效回合 {total}/{len(seeds)*len(CONFIGS)}，错误 {sum(m['errors'] for m in metrics)}，"
-             f"待完成 {sum(m['incomplete'] for m in metrics)}。比例以各组有效回合为分母。", "",
-             "| 配置 | 有效 | 错误 | SR | false_stop | no_stop | 平均步数 | 平均 API | 平均 Token | 相对 active 节省 | 配对种子数 |",
+    lines = ["# Batch ablation", "",
+             f"Valid episodes {total}/{len(seeds)*len(CONFIGS)}, errors {sum(m['errors'] for m in metrics)}, "
+             f"incomplete {sum(m['incomplete'] for m in metrics)}. Rates use each config's valid episodes as the denominator.", "",
+             "| config | valid | errors | SR | false_stop | no_stop | mean steps | mean API | mean tokens | saving vs active | paired seeds |",
              "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for m in metrics:
         vals = [m["config"], m["completed"], m["errors"]]
@@ -379,52 +379,52 @@ def summarize(root, seeds):
         vals += [format_metric(m[k]) for k in ("mean_steps", "mean_api_calls", "mean_tokens")]
         vals += [format_metric(m["token_saving_vs_active"], True), m["paired_token_seeds"]]
         lines.append("| " + " | ".join(map(str, vals)) + " |")
-    lines += ["", "Token 节省按两组都有完整用量的同一种子配对，以 active 的合计为分母。"
-              "平均用量仅含当前有效回合。中断或异常尝试已知用量保存在 raw JSON 的 attempt_usage / prior_attempts 中。", "",
-              "| 配置 | 房间与回合数 | 各结果计数 | 失败条件计数 | 已知 Token 回合数 |",
+    lines += ["", "Token saving pairs seeds that have complete usage in both configs, with active's total as the denominator. "
+              "Means include only the current valid episodes. Known usage from interrupted or failed attempts stays in attempt_usage / prior_attempts in the raw JSON.", "",
+              "| config | scenes | outcomes | failed conditions | episodes with tokens |",
               "|---|---|---|---|---:|"]
     for m in metrics:
         lines.append(f"| {m['config']} | {frequencies(m['scene_counts'])} | {frequencies(m['outcomes'])}"
                      f" | {frequencies(m['failed_conditions'])} | {m['token_known']} |")
     scenes, kinds, objects = Counter(), Counter(), Counter()
     compare_active = "active" in CONFIGS and "gated_approach" in CONFIGS
-    header = "| seed | 房间 | 条件 | " + " | ".join(CONFIGS)
+    header = "| seed | room | condition | " + " | ".join(CONFIGS)
     rule = "|---:|---|---|" + "---|" * len(CONFIGS)
     if compare_active:
-        header += " | 对比 active"
+        header += " | active comparison"
         rule += "---|"
-    lines += ["", "## 逐种子结果", "", header + " |", rule]
+    lines += ["", "## Per-seed results", "", header + " |", rule]
     for seed, group in rows.items():
         task = tasks[seed] or next((r for r in group.values() if r.get("scene")), {})
         scene = task.get("scene")
-        kind = "+".join(task.get("kinds") or []) or "—"
+        kind = "+".join(task.get("kinds") or []) or "-"
         if scene:
             scenes[scene] += 1
             kinds[kind] += 1
             objects[task.get("object_type", "unknown")] += 1
-        cells = [str(seed), scene or "—", kind]
+        cells = [str(seed), scene or "-", kind]
         for cfg, row in group.items():
             if valid(row, seed, cfg):
                 extra = f" ({row['violated_condition']})" if row.get("violated_condition") else ""
-                cells.append(f"{row['outcome']}{extra} / {row.get('steps', '—')} 步")
+                cells.append(f"{row['outcome']}{extra} / {row.get('steps', '-')} steps")
             else:
                 cells.append(row.get("status", "pending"))
         if compare_active:
             a, g = group["active"], group["gated_approach"]
-            flip = "待配对"
+            flip = "unpaired"
             if valid(a, seed, "active") and valid(g, seed, "gated_approach"):
                 if a["outcome"] == g["outcome"] == "success":
-                    flip = "均成功"
+                    flip = "both succeeded"
                 elif g["outcome"] == "success":
-                    flip = "**翻盘成功**"
+                    flip = "**recovered**"
                 elif a["outcome"] == "success":
-                    flip = "**新增失败**"
+                    flip = "**new failure**"
                 else:
-                    flip = "均失败"
+                    flip = "both failed"
             cells.append(flip)
         lines.append("| " + " | ".join(cells) + " |")
-    lines += ["", f"按种子计，覆盖 {len(scenes)} 个房间。{frequencies(scenes)}。",
-              f"任务条件分布为 {frequencies(kinds)}。目标物体分布为 {frequencies(objects)}。", ""]
+    lines += ["", f"Across seeds, {len(scenes)} scenes. {frequencies(scenes)}.",
+              f"Condition counts: {frequencies(kinds)}. Object counts: {frequencies(objects)}.", ""]
     atomic_write(root / "summary.md", "\n".join(lines))
     return total
 
