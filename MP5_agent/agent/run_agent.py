@@ -43,6 +43,17 @@ def make_minedojo_env(config, seed):
     )
     if e.get("specified_biome") is not None:
         kwargs["specified_biome"] = e["specified_biome"]
+    # Optional context settings (Table 3 tasks). Absent keys keep MineDojo's defaults.
+    if e.get("initial_weather") is not None:
+        kwargs["initial_weather"] = e["initial_weather"]          # normal | clear | rain | thunder
+    if e.get("allow_time_passage") is not None:
+        kwargs["allow_time_passage"] = bool(e["allow_time_passage"])
+    if e.get("initial_mobs"):
+        kwargs["initial_mobs"] = e["initial_mobs"]                # e.g. ["pig", "pig"]
+        if e.get("initial_mob_spawn_range_low") is not None:
+            kwargs["initial_mob_spawn_range_low"] = tuple(e["initial_mob_spawn_range_low"])
+        if e.get("initial_mob_spawn_range_high") is not None:
+            kwargs["initial_mob_spawn_range_high"] = tuple(e["initial_mob_spawn_range_high"])
     if e["use_lidar"]:
         p0, p1, ps = e["lidar_pitch"]
         y0, y1, ys = e["lidar_yaw"]
@@ -52,6 +63,19 @@ def make_minedojo_env(config, seed):
             for yaw in np.arange(y0, y1, ys)
         ]
     return minedojo.make(**kwargs)
+
+
+def apply_start_time(env, config):
+    """
+    HarvestMeta only has start_at_night (time 18000). For any other start time, set
+    env.start_time (Minecraft ticks, e.g. 6000 = noon) and it is applied with /time set
+    after reset. Combine with allow_time_passage: false to keep it fixed for the episode.
+    """
+    t = config["env"].get("start_time")
+    if t is None:
+        return
+    env.execute_cmd(f"/time set {int(t)}")
+    log_info(f"start_time: /time set {int(t)}")
 
 
 def apply_start_inventory(env, config):
@@ -140,6 +164,7 @@ def run_episode(task_file, seed, config, out_dir, env=None):
         if env is None:
             raw_env = make_minedojo_env(config, seed)
             raw_env.reset()
+            apply_start_time(raw_env, config)
             apply_start_inventory(raw_env, config)
             events, _, _, _ = raw_env.step(list(config["env"]["warmup_action"]))
             events = wait_for_start_inventory(raw_env, config, events)

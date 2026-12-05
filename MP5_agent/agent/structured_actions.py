@@ -1349,10 +1349,13 @@ def explore_above_ground(env,object,underground,memory,percipient,task_informati
             print(find_time)
             if find_time>=0:
                 from runtime import runtime
-                file_path = save_rgb_as_image(env,f"{find_time}")
+                # Unique per episode: global env step + this find call's counter. The old name
+                # (just find_time) restarted at 0 on every find call and overwrote earlier frames.
+                frame_name = f"s{int(getattr(env, 'steps', 0)):06d}_f{find_time:04d}"
+                file_path = save_rgb_as_image(env, frame_name)
                 if runtime.images_dir is not None:
-                    file_path = runtime.perception_image_path(find_time)
-                
+                    file_path = runtime.perception_image_path(frame_name)
+
                 memory.reset_current_environment_information()
                 find_result = percipient.perceive(task_information=task_information, find_obj=object, file_path=file_path)
                 if not runtime.save_perception_images and runtime.images_dir is not None:
@@ -1363,6 +1366,18 @@ def explore_above_ground(env,object,underground,memory,percipient,task_informati
                         pass
                 if find_result == 2:
                     print("Find successfully!")
+                    # State at the moment perception accepted the frame (the obs of the
+                    # screenshot step): biome, weather, light, lidar and voxel names.
+                    if runtime.event_logger is not None:
+                        from success import snapshot_obs
+                        runtime.event_logger.emit(
+                            "find_success",
+                            obj=object,
+                            step=int(getattr(env, "steps", 0)),
+                            find_time=find_time,
+                            image_path=file_path if runtime.save_perception_images else None,
+                            obs=snapshot_obs(getattr(env, "last_obs", None)),
+                        )
                     return True
 
             find_time+=1

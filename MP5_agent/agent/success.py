@@ -36,9 +36,13 @@ def snapshot_obs(obs):
     snap = {}
     loc = obs.get("location_stats")
     if isinstance(loc, dict):
-        for k in ("pos", "biome_id", "is_raining", "can_see_sky", "temperature", "rainfall", "sea_level"):
+        for k in ("pos", "biome_id", "is_raining", "can_see_sky", "temperature", "rainfall", "sea_level",
+                  "sun_brightness", "sky_light_level", "light_level"):
             if k in loc:
                 snap[k] = _jsonable(loc[k])
+    voxels = obs.get("voxels")
+    if isinstance(voxels, dict) and "block_name" in voxels:
+        snap["voxel_blocks"] = _unique(voxels["block_name"])
     rays = obs.get("rays")
     if isinstance(rays, dict):
         if "block_name" in rays:
