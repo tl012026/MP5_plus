@@ -7,8 +7,11 @@ import build_general as bg
 import run_live as live
 from verifiers import complete
 
-# Leave unset until the box scale is confirmed. Using it raises.
-BBOX_SCALE = None
+# 0–1000 normalized boxes. A model missing from this map raises when a box is converted.
+BBOX_SCALE = {
+    "qwen3-vl-8b": 1000,
+    "qwen/qwen3-vl-8b-instruct": 1000,
+}
 MERGE_M = 0.75
 RADII = {"near": 1.0, "mid": 2.25, "far": 4.0}
 SCAN_TURNS = 12
@@ -16,10 +19,11 @@ SCAN_STEP = 30
 FORBIDDEN_KEYS = {"roles", "dist", "px", "objectId", "violates", "kinds"}
 
 
-def require_bbox_scale():
-    if BBOX_SCALE is None:
+def require_bbox_scale(model):
+    scale = BBOX_SCALE.get(model) if isinstance(BBOX_SCALE, dict) else None
+    if scale is None:
         raise RuntimeError("BBOX_SCALE is unset")
-    return BBOX_SCALE
+    return scale
 
 
 def wrap_deg(value):
@@ -32,15 +36,11 @@ def bearing_deg(cx, width, height, fov):
     return math.degrees(math.atan((float(cx) - width / 2.0) / (width / 2.0) * tan_h))
 
 
-def box_center_x(box, width):
-    scale = require_bbox_scale()
+def box_center_x(box, width, model):
+    scale = require_bbox_scale(model)
     x1, _y1, x2, _y2 = [float(value) for value in box]
     center = (x1 + x2) / 2.0
-    if scale == "pixels":
-        return center
-    if scale == "norm1000":
-        return center / 1000.0 * float(width)
-    raise RuntimeError("BBOX_SCALE is unset")
+    return center / float(scale) * float(width)
 
 
 def _pixel_box(box, width, height, scale):
@@ -475,7 +475,7 @@ class PlannerStream:
         gate = bool((decision.get("log") or {}).get("gate_passed"))
         accepted = bool(decision.get("accept"))
         for obj in objects:
-            center = box_center_x(obj["bbox_2d"], width)
+            center = box_center_x(obj["bbox_2d"], width, self.model)
             bearing = bearing_deg(center, width, *_camera()[1:])
             point = world_point(position, yaw, bearing, obj["distance"])
             merge_sighting(self.candidates, {

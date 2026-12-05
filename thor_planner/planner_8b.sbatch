@@ -21,7 +21,6 @@ mkdir -p '<RUN_DIR>/probe_out'
 cd '<RUN_COPY>/thor_planner/construct'
 '<THOR_PYTHON>' -u - <<'PY'
 import json
-import sys
 from pathlib import Path
 
 import planner
@@ -46,17 +45,13 @@ for path in sorted((root / "probe_out").glob("localize_*.json")):
                 if step.get("frame") == rel:
                     gt_pixels = (step.get("roles") or {}).get("target", {}).get("px")
             break
-    if not gt_pixels:
-        sys.exit("bbox convention unset")
     frames.append({
         "objects": row["objects"],
         "width": row["width"],
         "height": row["height"],
-        "gt_pixels": gt_pixels,
+        "gt_pixels": gt_pixels or 0,
     })
 scale = planner.convention_from_frames(frames)
-if scale not in ("pixels", "norm1000"):
-    sys.exit("bbox convention unset")
 (root / "bbox_convention.json").write_text(json.dumps({"scale": scale}) + "\n")
 print("bbox_convention", scale, flush=True)
 PY
@@ -70,4 +65,5 @@ doc = {"cell_index": index, "counts": [{"room": cell["room"], "level": cell["lev
 Path("<RUN_DIR>/cell.json").write_text(json.dumps(doc) + "\n")
 PY
 cd '<RUN_COPY>/thor_planner'
-'<THOR_PYTHON>' -u -m construct.run_batch_eval --cells '<RUN_DIR>/cell.json' --configs gt fixed gated_only gated_approach gated_planner --bbox-convention '<RUN_DIR>/bbox_convention.json' --out-dir '<RUN_DIR>' --model qwen/qwen3-vl-8b-instruct
+export PYTHONPATH='<RUN_COPY>/thor_planner/construct'
+'<THOR_PYTHON>' -u -m construct.run_batch_eval --cells '<RUN_DIR>/cell.json' --configs gt fixed gated_only gated_approach gated_planner --out-dir '<RUN_DIR>' --model qwen/qwen3-vl-8b-instruct

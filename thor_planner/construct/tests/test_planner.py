@@ -66,14 +66,16 @@ def test_bbox_convention_follows_the_ground_truth_mask():
     assert planner.convention_from_frames([frames[0], dict(frames[0])]) == "pixels"
 
 
-def test_bbox_scale_is_unset():
-    assert planner.BBOX_SCALE is None
+def test_bbox_scale_is_1000_for_both_8b_names():
+    assert planner.BBOX_SCALE["qwen3-vl-8b"] == 1000
+    assert planner.BBOX_SCALE["qwen/qwen3-vl-8b-instruct"] == 1000
+    assert planner.box_center_x([943, 0, 943, 0], 720, "qwen3-vl-8b") == 943 / 1000 * 720
     try:
-        planner.box_center_x([0, 0, 10, 10], 960)
+        planner.box_center_x([0, 0, 10, 10], 960, "missing-model")
     except RuntimeError as exc:
         assert "unset" in str(exc)
     else:
-        raise AssertionError("box conversion should raise while the scale is unset")
+        raise AssertionError("a model without a scale should raise")
 
 
 def test_pool_has_no_ground_truth():
