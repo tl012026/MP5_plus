@@ -7,6 +7,7 @@ import io
 import json
 import math
 import os
+import random
 import time
 import traceback
 from collections import Counter
@@ -15,10 +16,18 @@ from statistics import mean
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from types import SimpleNamespace
 
+import build_general as bg
+import run_live as live
+
 CONFIGS = {
-    "gt": ("gt", 0), "fixed": ("fixed", 0), "active": ("active", 0),
-    "gated_only": ("gated_active", 0), "gated_approach": ("gated_active", 1),
+    "gt": ("gt", 0, False),
+    "fixed": ("fixed", 0, False),
+    "active": ("active", 0, False),
+    "gated_only": ("gated_active", 0, False),
+    "gated_approach": ("gated_active", 1, False),
+    "gated_planner": ("gated_active", 0, True),
 }
+NO_THINKING = {"enable_thinking": False}
 OUTCOMES = {"success", "false_stop", "no_stop", "stop_empty", "stop_far"}
 
 
@@ -134,29 +143,76 @@ def close_sim(sim):
             print("Controller cleanup:", type(exc).__name__, flush=True)
 
 
+def cell_seed(index, attempt):
+    return 1000 * index + attempt
+
+
+def task_cells_from_episodes(path):
+    """One cell per kept episode, grouped by room then level."""
+    groups = {}
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            key = (row["room"], int(row["level"]))
+            groups[key] = groups.get(key, 0) + 1
+    counts = [{"room": room, "level": level, "n": groups[(room, level)]}
+              for room, level in sorted(groups)]
+    cells = []
+    for room, level, count in ((item["room"], item["level"], item["n"]) for item in counts):
+        cells.extend({"room": room, "level": level} for _ in range(count))
+    return {"counts": counts, "cells": cells, "total": len(cells)}
+
+
+def build_attempt(sim, room, level, seed):
+    """Same draw as the offline recorder, with a seed of 1000 * cell + attempt."""
+    rng = random.Random(seed)
+    scene = rng.choice(bg.SCENES[room])
+    task, why = bg.build(sim, room, scene, level, rng)
+    if task is None:
+        return None, None, why
+    if bg.find_view(sim, task, rng) is None:
+        return None, None, "no_view"
+    reach = sim.step("GetReachablePositions", raise_for_failure=True).metadata["actionReturn"]
+    if live.pick_start(sim, reach, task, rng) is None:
+        return None, None, "no_start"
+    if "support" in task["kinds"]:
+        task["req"]["support_word"] = task["req"]["support"]
+    instruction = bg.instruction_text(task["type"], task["kinds"], task["req"], task["anchor"])
+    task["task_text"] = bg.task_text_for(instruction)
+    task["violates"] = {role: role[2:] for role in task["roles"] if role.startswith("d_")}
+    return task, reach, "ok"
+
+
 def generate(sim, seed, runner, mc):
     mc.rng.seed(seed)
     return runner.prepare(sim, mc, 2)
 
 
-def run_seed(root, seeds, seed, model, runner, mc):
+def run_seed(root, seeds, seed, model, runner, mc, cell=None, cell_index=None, attempt=None):
     pending = [cfg for cfg in CONFIGS if not valid(read(raw(root, seed, cfg)), seed, cfg)]
     if not pending:
-        print(f"seed={seed} cached 5/5", flush=True)
+        print(f"seed={seed} cached {len(CONFIGS)}/{len(CONFIGS)}", flush=True)
         return
     task_path = root / "tasks" / f"seed{seed}.json"
     expected = read(task_path)
     sim = task = reach = attempts = None
     try:
         for cfg in pending:
+            verifier, approach, use_planner = CONFIGS[cfg]
+            if cfg != "gt":
+                gt_row = read(raw(root, seed, "gt"))
+                if not (valid(gt_row, seed, "gt") and gt_row.get("outcome") == "success"):
+                    continue
             path = raw(root, seed, cfg)
             old = read(path)
             history = list(old.get("prior_attempts", []))
             if old:
                 history.append({k: old.get(k) for k in ("status", "job_id", "attempt_usage", "error")})
-            verifier, approach = CONFIGS[cfg]
             base = dict(seed=seed, config=cfg, verifier=verifier, approach_steps_cfg=approach,
                         job_id=os.getenv("SLURM_JOB_ID"), model=model if verifier != "gt" else None,
+                        extra_body=NO_THINKING, cell=cell_index, attempt=attempt,
                         prior_attempts=history)
             started = time.monotonic()
             meter = None
@@ -169,7 +225,13 @@ def run_seed(root, seeds, seed, model, runner, mc):
                 if sim is None:
                     sim = mc.Sim()
                 if task is None:
-                    task, reach, attempts = generate(sim, seed, runner, mc)
+                    if cell is None:
+                        task, reach, attempts = generate(sim, seed, runner, mc)
+                    else:
+                        task, reach, why = build_attempt(sim, cell["room"], cell["level"], seed)
+                        attempts = (attempt or 0) + 1
+                        if task is None:
+                            raise RuntimeError("task build failed: " + str(why))
                     current = describe(sim, task, attempts)
                     if not expected:
                         expected = current
@@ -178,7 +240,13 @@ def run_seed(root, seeds, seed, model, runner, mc):
                     sim.step("Teleport", **expected["start"], raise_for_failure=True)
                     current = describe(sim, task, attempts)
                 if not equivalent(current, expected):
-                    task, reach, attempts = generate(sim, seed, runner, mc)
+                    if cell is None:
+                        task, reach, attempts = generate(sim, seed, runner, mc)
+                    else:
+                        task, reach, why = build_attempt(sim, cell["room"], cell["level"], seed)
+                        attempts = (attempt or 0) + 1
+                        if task is None:
+                            raise RuntimeError("task build failed: " + str(why))
                     current = describe(sim, task, attempts)
                     if not equivalent(current, expected):
                         fields = [k for k in expected if not equivalent(current.get(k), expected[k])]
@@ -186,12 +254,23 @@ def run_seed(root, seeds, seed, model, runner, mc):
                 for key in ("task", "scene", "level", "object_type", "kinds", "generation_attempts"):
                     base[key] = expected[key]
                 stats = dict(approach_moves=0, approach_attempts=0)
+                log_path = root / "steps" / f"seed{seed}_{cfg}.jsonl"
                 args = SimpleNamespace(verifier=verifier, model=model, approach_steps=approach,
-                                       confirm_k=2, confirm_window=4, max_steps=300)
+                                       confirm_k=2, confirm_window=4, max_steps=300,
+                                       no_thinking=True, step_log=None if verifier == "gt" else log_path)
                 if verifier != "gt":
+                    log_path.parent.mkdir(parents=True, exist_ok=True)
                     meter = MeteredClient(runner.dashscope_client(), checkpoint)
-                events = (runner.approach_observations(sim.c, reach, stats) if approach
-                          else runner.observations(sim.c, reach))
+                if use_planner:
+                    import planner as planner_mod
+                    events = planner_mod.PlannerStream(
+                        sim.c, reach, task, meter, model, NO_THINKING,
+                        step_log=log_path, max_steps=300,
+                    )
+                elif approach:
+                    events = runner.approach_observations(sim.c, reach, stats)
+                else:
+                    events = runner.observations(sim.c, reach)
                 with TemporaryDirectory(prefix="thor-batch-") as tmp:
                     result = runner.evaluate(events, task, args, Path(tmp) / "frame.jpg", meter)
                 usage = meter.usage() if meter else dict(completed_api_calls=0, failed_sdk_calls=0,
@@ -337,15 +416,39 @@ def summarize(root, seeds):
     return total
 
 
+def run_cell(root, index, cell, model, runner, mc, seeds):
+    """Try up to 20 seeds. Later configs run only after gt succeeds."""
+    for attempt in range(20):
+        seed = cell_seed(index, attempt)
+        gt_row = read(raw(root, seed, "gt"))
+        if gt_row.get("status") == "error":
+            continue
+        if valid(gt_row, seed, "gt") and gt_row.get("outcome") != "success":
+            continue
+        trial = list(seeds) + [seed]
+        run_seed(root, trial, seed, model, runner, mc, cell=cell, cell_index=index, attempt=attempt)
+        gt_row = read(raw(root, seed, "gt"))
+        if valid(gt_row, seed, "gt") and gt_row.get("outcome") == "success":
+            seeds.append(seed)
+            return seed
+    return None
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--seeds", type=int, nargs="+", required=True)
+    p.add_argument("--seeds", type=int, nargs="+")
+    p.add_argument("--cells", type=Path, help="task_cells.json; each cell uses seeds 1000*i+attempt")
     p.add_argument("--out-dir", type=Path, required=True)
     p.add_argument("--model", default=os.getenv("VLM_MODEL") or "qwen/qwen3-vl-8b-instruct")
     p.add_argument("--summarize-only", action="store_true")
+    p.add_argument("--no-thinking", action="store_true")
     args = p.parse_args(argv)
-    if len(set(args.seeds)) != len(args.seeds):
+    if args.cells is None and not args.seeds:
+        p.error("pass --cells or --seeds")
+    if args.seeds and len(set(args.seeds)) != len(args.seeds):
         p.error("seeds must be unique")
+    # Every config sends this body. The flag records that the run asked for it.
+    args.no_thinking = True
     root = args.out_dir.resolve()
     root.mkdir(parents=True, exist_ok=True)
     for name in ("raw", "tasks"):
@@ -355,19 +458,35 @@ def main(argv=None):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             p.exit(2, "A batch is already running in this output directory.\n")
-        expected_count = len(args.seeds)*len(CONFIGS)
-        if not args.summarize_only:
-            for seed in args.seeds:
-                for cfg in CONFIGS:
-                    rec = read(raw(root, seed, cfg))
-                    if cfg != "gt" and rec.get("model") and rec["model"] != args.model:
-                        p.error(f"seed {seed}/{cfg} belongs to a different model in this directory")
-            if summarize(root, args.seeds) < expected_count:
+        if args.cells is not None:
+            cells = json.loads(Path(args.cells).read_text(encoding="utf-8"))["cells"]
+            winning = []
+            if not args.summarize_only:
                 from . import run_min_integrated as runner
                 from generate import mc
-                for seed in args.seeds:
-                    run_seed(root, args.seeds, seed, args.model, runner, mc)
-        total = summarize(root, args.seeds)
+                for index, cell in enumerate(cells):
+                    found = run_cell(root, index, cell, args.model, runner, mc, winning)
+                    print(f"cell {index} seed {found}", flush=True)
+            else:
+                winning = sorted(int(path.name.split("_")[0][4:])
+                                 for path in (root / "raw").glob("seed*_gt.json"))
+            seeds = winning
+            expected_count = len(cells) * len(CONFIGS)
+        else:
+            seeds = list(args.seeds)
+            expected_count = len(seeds) * len(CONFIGS)
+            if not args.summarize_only:
+                for seed in seeds:
+                    for cfg in CONFIGS:
+                        rec = read(raw(root, seed, cfg))
+                        if cfg != "gt" and rec.get("model") and rec["model"] != args.model:
+                            p.error(f"seed {seed}/{cfg} belongs to a different model in this directory")
+                if summarize(root, seeds) < expected_count:
+                    from . import run_min_integrated as runner
+                    from generate import mc
+                    for seed in seeds:
+                        run_seed(root, seeds, seed, args.model, runner, mc)
+        total = summarize(root, seeds)
         print(f"Valid episodes: {total}/{expected_count}. Summary: {root / 'summary.md'}", flush=True)
         return 0 if args.summarize_only or total == expected_count else 1
 

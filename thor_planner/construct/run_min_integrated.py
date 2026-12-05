@@ -148,7 +148,7 @@ def _approach_events(c, reach, stats, trace, motion):
             first_move = bool(remaining)
 
 
-def verify_active_traced(verify, task, frame_path, item, client, model, trace, step):
+def verify_active_traced(verify, task, frame_path, item, client, model, trace, step, extra_body=None):
     def emit(event, **fields):
         print(json.dumps(dict(step=step, event=event, **fields)), file=trace, flush=True)
 
@@ -158,7 +158,7 @@ def verify_active_traced(verify, task, frame_path, item, client, model, trace, s
         role = "answerer" if is_answer else "questioner"
         if max_tokens is not None:
             role = "gate"
-        result = complete(client, model, messages, role, max_tokens=max_tokens)
+        result = complete(client, model, messages, role, extra_body=extra_body, max_tokens=max_tokens)
         question = next((p["text"] for p in content if p["type"] == "text"), None) if is_answer else None
         emit("call", role=role, question=question, raw=result["raw"],
              prompt_tokens=result["prompt_tokens"], completion_tokens=result["completion_tokens"])
@@ -206,6 +206,31 @@ def write_diagnostic(output, row, move=None):
         print(json.dumps(row), file=output, flush=True)
 
 
+def request_body(args):
+    """Disable thinking on every call when the run asks for it."""
+    if getattr(args, "no_thinking", False):
+        return {"enable_thinking": False}
+    return getattr(args, "extra_body", None)
+
+
+def _absorb_calls(source, stage_usage):
+    take = getattr(source, "take_calls", None)
+    if take is None:
+        return []
+    absorbed = []
+    for call in take():
+        stage_name = call.get("role") or "planner"
+        stage = stage_usage.setdefault(
+            stage_name, dict(api_calls=0, prompt_tokens=0, completion_tokens=0),
+        )
+        stage["api_calls"] += 1
+        for key in ("prompt_tokens", "completion_tokens"):
+            value = call.get(key)
+            stage[key] = None if value is None or stage[key] is None else stage[key] + value
+        absorbed.append(call)
+    return absorbed
+
+
 def evaluate(events, task, args, frame_path, client=None, trace=None, diagnostic=None):
     accepted = []
     calls = tokens = steps = 0
@@ -214,7 +239,9 @@ def evaluate(events, task, args, frame_path, client=None, trace=None, diagnostic
     stop_roles = None
     reason = "explored_all"
     verify = RUN_VERIFIERS[args.verifier]
+    source = events
     events = iter(events)
+    body = request_body(args)
     approach_steps = getattr(args, "approach_steps", 0)
     mode = getattr(args, "approach_mode", "always")
     low = getattr(args, "approach_min_dist", 1.1)
@@ -247,9 +274,13 @@ def evaluate(events, task, args, frame_path, client=None, trace=None, diagnostic
         if args.verifier != "gt":
             live._save_jpg(rgb, frame_path)
         if trace is None:
-            decision = verify(task, frame_path, step=item, client=client, model=args.model)
+            decision = verify(
+                task, frame_path, step=item, client=client, model=args.model, extra_body=body,
+            )
         else:
-            decision = verify_active_traced(verify, task, frame_path, item, client, args.model, trace, steps)
+            decision = verify_active_traced(
+                verify, task, frame_path, item, client, args.model, trace, steps, extra_body=body,
+            )
         log = decision["log"]
         if "gate_passed" in log:
             (passed if log["gate_passed"] else skipped).append(steps)
@@ -286,6 +317,21 @@ def evaluate(events, task, args, frame_path, client=None, trace=None, diagnostic
                        estimated_distance=previous_estimate, qa_trace=decision.get("qa_trace", []),
                        arrived_by_approach=arrived, window_reset=reset, window_accept_steps=list(window),
                        stopped=stop_step is not None, ground_truth=diagnostic_truth(event, item, task))
+        step_log = getattr(args, "step_log", None)
+        if step_log and args.verifier != "gt" and not hasattr(source, "observe"):
+            with open(step_log, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps({"step": steps, "accept": bool(decision["accept"])}) + "\n")
+        if hasattr(source, "observe"):
+            decision["stopped"] = stop_step is not None
+            source.observe(steps, item, decision, frame_path)
+        for call in _absorb_calls(source, stage_usage):
+            calls += 1
+            prompt = call.get("prompt_tokens")
+            completion = call.get("completion_tokens")
+            if prompt is None or completion is None:
+                usage_complete = False
+            else:
+                tokens += prompt + completion
         if stop_step is not None:
             break
         if steps == args.max_steps:
@@ -295,7 +341,8 @@ def evaluate(events, task, args, frame_path, client=None, trace=None, diagnostic
     outcome, kind = live.judge(stop_roles, task["violates"], stop_step)
     result = dict(steps=steps, stop_reason=reason, stop_step=stop_step, accepted_steps=accepted,
                 outcome=outcome, success=outcome == "success", violated_condition=kind,
-                api_calls=calls, total_tokens=tokens if usage_complete else None)
+                api_calls=calls, total_tokens=tokens if usage_complete else None,
+                model=getattr(args, "model", None), extra_body=body)
     result.update(approach_mode=mode, approach_min_dist=low, approach_max_dist=high,
                   reset_window_on_approach_reject=reset_on_reject, approach_skipped_by_boundary=boundary_skips,
                   approach_trigger_distances=trigger_distances, approach_reject_resets=reject_resets)
@@ -324,6 +371,7 @@ def main(argv=None):
     parser.add_argument("--approach-min-dist", type=float, default=1.1)
     parser.add_argument("--approach-max-dist", type=float, default=1.8)
     parser.add_argument("--reset-window-on-approach-reject", action="store_true")
+    parser.add_argument("--no-thinking", action="store_true")
     parser.add_argument("--trace-out", type=Path, help="Append diagnostic frame rows as JSONL")
     args = parser.parse_args(argv)
     if not (0 <= args.approach_min_dist <= args.approach_max_dist < math.inf):
