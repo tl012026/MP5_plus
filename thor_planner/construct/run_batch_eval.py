@@ -329,10 +329,14 @@ def config_metrics(config, rows):
     outcomes = Counter(row["outcome"] for row in data.values())
     conditions = Counter(row.get("violated_condition") or f"unattributed/{row['outcome']}"
                          for row in data.values() if row["outcome"] != "success")
-    pairs = [(row["total_tokens"], rows[seed]["active"]["total_tokens"])
-             for seed, row in data.items() if row.get("total_tokens") is not None
-             and valid(rows[seed]["active"], seed, "active")
-             and rows[seed]["active"].get("total_tokens") is not None]
+    pairs = []
+    for seed, row in data.items():
+        active = rows[seed].get("active")
+        if active is None or row.get("total_tokens") is None:
+            continue
+        if not valid(active, seed, "active") or active.get("total_tokens") is None:
+            continue
+        pairs.append((row["total_tokens"], active["total_tokens"]))
     active_cost = sum(active for cost, active in pairs)
     return dict(config=config, completed=len(data), errors=errors, incomplete=incomplete,
                 scene_counts=dict(Counter(row.get("scene", "unknown") for row in data.values())),
@@ -383,8 +387,13 @@ def summarize(root, seeds):
         lines.append(f"| {m['config']} | {frequencies(m['scene_counts'])} | {frequencies(m['outcomes'])}"
                      f" | {frequencies(m['failed_conditions'])} | {m['token_known']} |")
     scenes, kinds, objects = Counter(), Counter(), Counter()
-    lines += ["", "## 逐种子结果", "", "| seed | 房间 | 条件 | " + " | ".join(CONFIGS) + " | 对比 active |",
-              "|---:|---|---|" + "---|" * (len(CONFIGS)+1)]
+    compare_active = "active" in CONFIGS and "gated_approach" in CONFIGS
+    header = "| seed | 房间 | 条件 | " + " | ".join(CONFIGS)
+    rule = "|---:|---|---|" + "---|" * len(CONFIGS)
+    if compare_active:
+        header += " | 对比 active"
+        rule += "---|"
+    lines += ["", "## 逐种子结果", "", header + " |", rule]
     for seed, group in rows.items():
         task = tasks[seed] or next((r for r in group.values() if r.get("scene")), {})
         scene = task.get("scene")
@@ -400,18 +409,20 @@ def summarize(root, seeds):
                 cells.append(f"{row['outcome']}{extra} / {row.get('steps', '—')} 步")
             else:
                 cells.append(row.get("status", "pending"))
-        a, g = group["active"], group["gated_approach"]
-        flip = "待配对"
-        if valid(a, seed, "active") and valid(g, seed, "gated_approach"):
-            if a["outcome"] == g["outcome"] == "success":
-                flip = "均成功"
-            elif g["outcome"] == "success":
-                flip = "**翻盘成功**"
-            elif a["outcome"] == "success":
-                flip = "**新增失败**"
-            else:
-                flip = "均失败"
-        lines.append("| " + " | ".join(cells + [flip]) + " |")
+        if compare_active:
+            a, g = group["active"], group["gated_approach"]
+            flip = "待配对"
+            if valid(a, seed, "active") and valid(g, seed, "gated_approach"):
+                if a["outcome"] == g["outcome"] == "success":
+                    flip = "均成功"
+                elif g["outcome"] == "success":
+                    flip = "**翻盘成功**"
+                elif a["outcome"] == "success":
+                    flip = "**新增失败**"
+                else:
+                    flip = "均失败"
+            cells.append(flip)
+        lines.append("| " + " | ".join(cells) + " |")
     lines += ["", f"按种子计，覆盖 {len(scenes)} 个房间。{frequencies(scenes)}。",
               f"任务条件分布为 {frequencies(kinds)}。目标物体分布为 {frequencies(objects)}。", ""]
     atomic_write(root / "summary.md", "\n".join(lines))

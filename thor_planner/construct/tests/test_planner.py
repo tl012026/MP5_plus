@@ -28,6 +28,40 @@ def keys_of(node, found):
             keys_of(value, found)
 
 
+def test_summary_covers_only_configs_that_ran(tmp_path):
+    saved = dict(run_batch_eval.CONFIGS)
+    try:
+        run_batch_eval.CONFIGS.clear()
+        run_batch_eval.CONFIGS["gated_planner"] = ("gated_active", 0, True)
+        root = tmp_path / "only"
+        (root / "raw").mkdir(parents=True)
+        (root / "tasks").mkdir()
+        row = {"seed": 3000, "config": "gated_planner", "status": "error", "outcome": None}
+        (root / "raw" / "seed3000_gated_planner.json").write_text(json.dumps(row))
+        assert run_batch_eval.summarize(root, [3000]) == 0
+        text = (root / "summary.md").read_text()
+        assert "| gated_planner |" in text
+        assert "对比 active" not in text
+
+        run_batch_eval.CONFIGS.clear()
+        run_batch_eval.CONFIGS["active"] = ("active", 0, False)
+        run_batch_eval.CONFIGS["gated_approach"] = ("gated_active", 1, False)
+        both = tmp_path / "both"
+        (both / "raw").mkdir(parents=True)
+        (both / "tasks").mkdir()
+        for cfg, outcome in (("active", "false_stop"), ("gated_approach", "success")):
+            record = {"seed": 1, "config": cfg, "status": "complete", "outcome": outcome,
+                      "steps": 4, "total_tokens": 10, "api_calls": 1, "scene": "FloorPlan1"}
+            (both / "raw" / f"seed1_{cfg}.json").write_text(json.dumps(record))
+        assert run_batch_eval.summarize(both, [1]) == 2
+        paired = (both / "summary.md").read_text()
+        assert "对比 active" in paired
+        assert "**翻盘成功**" in paired
+    finally:
+        run_batch_eval.CONFIGS.clear()
+        run_batch_eval.CONFIGS.update(saved)
+
+
 def test_bearing_matches_the_width_checks():
     width, height, fov = 960, 720, 60
     assert bearing_at(480, width, height, fov) == 0.0
