@@ -2,6 +2,8 @@
 
 import base64
 import json
+import math
+import re
 import os
 import time
 from pathlib import Path
@@ -143,7 +145,7 @@ def _usage_value(usage, name):
     return getattr(usage, name, None)
 
 
-def complete(client, model, messages, role, sleep=time.sleep, extra_body=None):
+def complete(client, model, messages, role, sleep=time.sleep, extra_body=None, max_tokens=None):
     """One chat call. Retry 429 and 5xx; a successful response is returned immediately."""
     payload = wire_messages(messages)
     delay = 2.0
@@ -156,6 +158,8 @@ def complete(client, model, messages, role, sleep=time.sleep, extra_body=None):
             "temperature": 0,
             "stream": False,
         }
+        if max_tokens is not None:
+            kwargs["max_tokens"] = max_tokens
         if extra_body is not None:
             kwargs["extra_body"] = extra_body
         try:
@@ -193,15 +197,15 @@ def _caller(http, client, model, role, extra_body=None):
     if http is not None:
         return http
 
-    def call(messages, _max_tokens):
-        return complete(client or dashscope_client(), model, messages, role, extra_body=extra_body)
+    def call(messages, max_tokens):
+        return complete(client or dashscope_client(), model, messages, role, extra_body=extra_body, max_tokens=max_tokens)
 
     return call
 
 
-def _timed(http, messages, role):
+def _timed(http, messages, role, max_tokens=None):
     started = time.perf_counter()
-    result = http(messages, None) or {}
+    result = http(messages, max_tokens) or {}
     prompt = result.get("prompt_tokens")
     completion = result.get("completion_tokens")
     latency = result.get("latency")
@@ -272,6 +276,37 @@ def verify_gt(episode, frame, http=None, client=None, model=None, extra_body=Non
     }
 
 
+_NUMBER = r"(?:\d+(?:\.\d+)?|\.\d+)"
+_DISTANCE_QUESTION = re.compile(r"\b(?:distance|how (?:far|close|many met(?:er|re)s)|within|far away)\b", re.I)
+_OBSERVER = re.compile(r"\b(?:camera|you|your|observer|agent|viewer|here|robot)\b", re.I)
+_METRIC = re.compile(rf"(?<![\w.+-])({_NUMBER})\s*(cm|centimet(?:er|re)s?|m|met(?:er|re)s?)\b", re.I)
+_BARE = re.compile(rf"\s*(?:(?:about|approximately|roughly)\s+|~\s*)?({_NUMBER})\s*[.!]?\s*", re.I)
+
+
+def answer_distance(question, answer):
+    """Read a point estimate in metres from the answer to a camera-distance question."""
+    if not _DISTANCE_QUESTION.search(question):
+        return None
+    reference = re.sub(r"\b(?:closest|nearest) to (?:you|the camera)\b", "", question, flags=re.I)
+    if not _OBSERVER.search(reference) and re.search(r"\b(?:from|between|apart)\b", question, re.I):
+        return None
+    if re.search(rf"{_NUMBER}\s*(?:m(?:eters?)?\s*)?(?:[-–]|\bto\b)\s*{_NUMBER}", answer, re.I):
+        return None
+    estimates = []
+    for match in _METRIC.finditer(answer):
+        if re.search(r"(?:[<>≤≥]|\b(?:within|under|over|than|at least|at most))\s*$", answer[:match.start()], re.I):
+            continue
+        value = float(match[1]) / (100 if match[2].lower().startswith('c') else 1)
+        if math.isfinite(value):
+            estimates.append(value)
+    if len(estimates) == 1:
+        return estimates[0]
+    bare = _BARE.fullmatch(answer)
+    if bare and math.isfinite(float(bare[1])):
+        return float(bare[1])
+    return None
+
+
 def verify_active(episode, frame, http=None, client=None, model=None, extra_body=None, step=None):
     system = _prompt("active_perception_system.txt")
     query = _prompt("active_perception_query.txt")
@@ -279,6 +314,8 @@ def verify_active(episode, frame, http=None, client=None, model=None, extra_body
     ask = _caller(http, client, model, "questioner", extra_body)
     answer = _caller(http, client, model, "answerer", extra_body)
     observations = []
+    qa_trace = []
+    estimated_distance = None
     calls = []
     accept = False
     parse_fail = False
@@ -316,8 +353,13 @@ def verify_active(episode, frame, http=None, client=None, model=None, extra_body
         answered["parsed"] = "answer"
         answered["parse_fail"] = False
         calls.append(answered)
+        qa_trace.append({"question": question, "answer": answered["raw"]})
+        estimate = answer_distance(question, answered["raw"])
+        if estimate is not None:
+            estimated_distance = estimate
         observations.append(f"Q: {question}\nA: {answered['raw']}")
     return {
+        "estimated_distance": estimated_distance, "qa_trace": qa_trace,
         "accept": accept,
         "log": {
             "calls": calls,
@@ -329,6 +371,32 @@ def verify_active(episode, frame, http=None, client=None, model=None, extra_body
             "parse_fail": parse_fail,
         },
     }
+
+
+def verify_gated_active(episode, frame, http=None, client=None, model=None, extra_body=None, step=None):
+    category = type_word(episode["type"])
+    prompt = f"Is a {category} clearly visible and close to the camera (about 1.5 m or less)? Reply only yes or no."
+    messages = [{"role": "user", "content": [
+        {"type": "image_path", "path": str(frame)}, {"type": "text", "text": prompt},
+    ]}]
+    gate = _timed(_caller(http, client, model, "gate", extra_body), messages, "gate", max_tokens=8)
+    answer = gate["raw"].strip().lower()
+    gate["parsed"] = answer if answer in ("yes", "no") else None
+    gate["parse_fail"] = gate["parsed"] is None
+    passed = answer == "yes"
+    if passed:
+        result = verify_active(episode, frame, http=http, client=client, model=model,
+                               extra_body=extra_body, step=step)
+        log = result["log"]
+    else:
+        log = dict(calls=[], tokens=0, latency=0.0, rounds=0, decision="continue",
+                   raw=gate["raw"], parse_fail=gate["parse_fail"])
+        result = {"accept": False, "log": log, "estimated_distance": None, "qa_trace": []}
+    log["calls"].insert(0, gate)
+    log["tokens"] += _token_total([gate])
+    log["latency"] += gate["latency"]
+    log["gate_passed"] = passed
+    return result
 
 
 VERIFIERS = {"fixed": verify_fixed, "active": verify_active, "gt": verify_gt}
