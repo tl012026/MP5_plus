@@ -442,7 +442,15 @@ def main(argv=None):
     p.add_argument("--model", default=os.getenv("VLM_MODEL") or "qwen/qwen3-vl-8b-instruct")
     p.add_argument("--summarize-only", action="store_true")
     p.add_argument("--no-thinking", action="store_true")
+    p.add_argument("--configs", nargs="+")
     args = p.parse_args(argv)
+    if args.configs:
+        missing = [name for name in args.configs if name not in CONFIGS]
+        if missing:
+            p.error("unknown config: " + ", ".join(missing))
+        chosen = {name: CONFIGS[name] for name in args.configs}
+        CONFIGS.clear()
+        CONFIGS.update(chosen)
     if args.cells is None and not args.seeds:
         p.error("pass --cells or --seeds")
     if args.seeds and len(set(args.seeds)) != len(args.seeds):

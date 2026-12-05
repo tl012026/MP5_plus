@@ -46,11 +46,11 @@ def overlay(image, objects, path):
     canvas.save(path)
 
 
-def one_call(client, model, messages, max_tokens):
-    response = client.chat.completions.create(
-        model=model, messages=messages, temperature=0, stream=False,
-        max_tokens=max_tokens, extra_body={"enable_thinking": False},
-    )
+def one_call(client, model, messages, max_tokens, extra_body=None):
+    kwargs = dict(model=model, messages=messages, temperature=0, stream=False, max_tokens=max_tokens)
+    if extra_body is not None:
+        kwargs["extra_body"] = extra_body
+    response = client.chat.completions.create(**kwargs)
     message = response.choices[0].message
     content = message.content or ""
     reasoning = getattr(message, "reasoning_content", None) or ""
@@ -62,14 +62,16 @@ def main():
     parser.add_argument("--frames", nargs=2, required=True)
     parser.add_argument("--categories", nargs=2, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--no-thinking", action="store_true")
     args = parser.parse_args()
     model = os.environ["VLM_MODEL"]
+    body = {"enable_thinking": False} if args.no_thinking else None
     client = dashscope_client()
     system = (Path(__file__).resolve().parents[1] / "prompts" / "planner_system.txt").read_text()
     raw, thinking = one_call(client, model, [
         {"role": "system", "content": system},
         {"role": "user", "content": json.dumps(PLANNER_POOL)},
-    ], 200)
+    ], 200, body)
     print("planner_raw", raw, flush=True)
     print("planner_reasoning_nonempty", thinking, flush=True)
     args.out.mkdir(parents=True, exist_ok=True)
@@ -87,7 +89,7 @@ def main():
                 {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + encoded}},
                 {"type": "text", "text": text},
             ],
-        }], 200)
+        }], 200, body)
         print(f"localize_{index}_raw", raw, flush=True)
         print(f"localize_{index}_reasoning_nonempty", thinking, flush=True)
         objects = parse_localize(raw)
