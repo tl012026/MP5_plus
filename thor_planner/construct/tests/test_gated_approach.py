@@ -178,3 +178,37 @@ def boundary_episode(monkeypatch, tmp_path, distance, reset, collision=False):
     rows = [json.loads(line) for line in out.read_text().splitlines()]
     assert [r["step"] for r in rows] == [44,45,46]
     return result, {r["step"]:r for r in rows}, stats
+
+
+def test_batch_trace_keeps_every_step_and_the_stop(monkeypatch, tmp_path):
+    frame = tmp_path / "frame.jpg"
+    frame.write_bytes(b"image")
+    monkeypatch.setattr(runner.live, "_save_jpg", lambda *args: None)
+
+    def snapshot(event, *rest):
+        return {"roles": {"target": {"px": 200, "dist": 1.0}},
+                "agent_pos": {"x": 1.0, "y": 0.9, "z": float(event.frame)},
+                "agent_yaw": 90.0}
+
+    monkeypatch.setattr(runner.live, "_snapshot", snapshot)
+
+    def verify(task, path, step, **kwargs):
+        stop = step["agent_pos"]["z"] == 2.0
+        return dict(accept=stop, estimated_distance=1.2, qa_trace=[{"question": "q", "answer": "a"}],
+                    log=dict(gate_passed=stop, calls=[{"role": "gate", "raw": "yes" if stop else "no",
+                             "prompt_tokens": 1, "completion_tokens": 1}], tokens=1))
+
+    monkeypatch.setitem(runner.RUN_VERIFIERS, "active", verify)
+    events = [NS(frame=n, metadata={"objects": []}) for n in (1, 2)]
+    trace = tmp_path / "trace" / "seed1_active.jsonl"
+    args = NS(verifier="active", model="test", approach_steps=0, max_steps=5,
+              confirm_k=1, confirm_window=4, trace_path=trace)
+    runner.evaluate(events, {"type": "Mug", "violates": {}, "roles": {"target": "mug"}}, args, frame)
+    rows = [json.loads(line) for line in trace.read_text().splitlines()]
+    assert [row["step"] for row in rows] == [1, 2]
+    assert rows[0]["gate_answer"] == "no" and rows[0]["accepted"] is False and rows[0]["stopped"] is False
+    assert rows[1]["gate_answer"] == "yes" and rows[1]["accepted"] is True and rows[1]["stopped"] is True
+    assert rows[0]["qa_trace"] == [{"question": "q", "answer": "a"}]
+    assert rows[0]["estimated_distance"] == 1.2
+    assert rows[0]["position"] == {"x": 1.0, "y": 0.9, "z": 1.0} and rows[0]["yaw"] == 90.0
+    assert rows[1]["position"]["z"] == 2.0 and "ground_truth" in rows[1]

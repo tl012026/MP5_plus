@@ -197,6 +197,15 @@ def diagnostic_truth(event, item, task):
                 nearest_visible_same_type=nearest, position=item.get("agent_pos"), yaw=item.get("agent_yaw"))
 
 
+def gate_answer(log):
+    """Raw gate reply. Active and fixed have no gate, so this is empty."""
+    for call in log.get("calls") or []:
+        if call.get("role") == "gate":
+            raw = call.get("raw")
+            return raw.strip() if isinstance(raw, str) else raw
+    return None
+
+
 def write_diagnostic(output, row, move=None):
     # Motion fields refer to the action leaving this row. arrived_by_approach describes its input.
     if row is None:
@@ -204,6 +213,17 @@ def write_diagnostic(output, row, move=None):
     if move is not None or any(row[k] for k in ("gate_passed", "arrived_by_approach", "window_reset", "stopped")):
         row.update(approach_attempted=move is not None, approach_succeeded=bool(move and move[0]))
         print(json.dumps(row), file=output, flush=True)
+
+
+def append_trace(path, row, move=None):
+    """One JSONL row per live step, including the step where the run stops."""
+    if path is None or row is None:
+        return
+    recorded = dict(row)
+    recorded.update(approach_attempted=move is not None, approach_succeeded=bool(move and move[0]))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(recorded) + "\n")
 
 
 def request_body(args):
@@ -319,6 +339,7 @@ def evaluate(events, task, args, frame_path, client=None, trace=None, diagnostic
     passed, skipped = [], []
     route, role_pos = [], {}
     frame_dir = getattr(args, "frame_dir", None)
+    trace_path = getattr(args, "trace_path", None)
     stage_usage = {name: dict(api_calls=0, prompt_tokens=0, completion_tokens=0)
                    for name in ("gate", "active")}
     while steps < args.max_steps:
@@ -330,6 +351,7 @@ def evaluate(events, task, args, frame_path, client=None, trace=None, diagnostic
         if move and move[1]:
             trigger_distances.append(previous_estimate)
         write_diagnostic(diagnostic, row, move)
+        append_trace(trace_path, row, move)
         row = None
         if event is None:
             break
@@ -383,11 +405,13 @@ def evaluate(events, task, args, frame_path, client=None, trace=None, diagnostic
                     request_moves = approach_steps
                 else:
                     boundary_skips += 1
-        if diagnostic is not None:
-            row = dict(step=steps, gate_passed=log.get("gate_passed"), accepted=decision["accept"],
-                       estimated_distance=previous_estimate, qa_trace=decision.get("qa_trace", []),
-                       arrived_by_approach=arrived, window_reset=reset, window_accept_steps=list(window),
-                       stopped=stop_step is not None, ground_truth=diagnostic_truth(event, item, task))
+        if diagnostic is not None or trace_path is not None:
+            row = dict(step=steps, gate_answer=gate_answer(log), gate_passed=log.get("gate_passed"),
+                       accepted=decision["accept"], estimated_distance=previous_estimate,
+                       qa_trace=decision.get("qa_trace", []), position=item.get("agent_pos"),
+                       yaw=item.get("agent_yaw"), arrived_by_approach=arrived, window_reset=reset,
+                       window_accept_steps=list(window), stopped=stop_step is not None,
+                       ground_truth=diagnostic_truth(event, item, task))
         step_log = getattr(args, "step_log", None)
         if step_log and args.verifier != "gt":
             with open(step_log, "a", encoding="utf-8") as handle:
@@ -402,6 +426,7 @@ def evaluate(events, task, args, frame_path, client=None, trace=None, diagnostic
             reason = "max_steps"
             break
     write_diagnostic(diagnostic, row)
+    append_trace(trace_path, row)
     outcome, kind = live.judge(stop_roles, task["violates"], stop_step)
     result = dict(steps=steps, stop_reason=reason, stop_step=stop_step, accepted_steps=accepted,
                 outcome=outcome, success=outcome == "success", violated_condition=kind,

@@ -287,12 +287,14 @@ def run_seed(root, seeds, seed, model, runner, mc, cell=None, cell_index=None, a
                 stats = dict(approach_moves=0, approach_attempts=0)
                 log_path = root / "steps" / f"seed{seed}_{cfg}.jsonl"
                 frame_dir = None if verifier == "gt" else root / "frames" / f"seed{seed}_{cfg}"
+                trace_path = None if verifier == "gt" else root / "trace" / f"seed{seed}_{cfg}.jsonl"
                 args = SimpleNamespace(verifier=verifier, model=model, approach_steps=approach,
                                        confirm_k=2, confirm_window=4, max_steps=300,
                                        no_thinking=no_thinking, step_log=None if verifier == "gt" else log_path,
-                                       frame_dir=frame_dir)
+                                       frame_dir=frame_dir, trace_path=trace_path)
                 if verifier != "gt":
                     log_path.parent.mkdir(parents=True, exist_ok=True)
+                    trace_path.parent.mkdir(parents=True, exist_ok=True)
                     meter = MeteredClient(runner.dashscope_client(), checkpoint)
                 if approach:
                     events = runner.approach_observations(sim.c, reach, stats)
