@@ -8,6 +8,8 @@ import json
 import math
 import os
 import random
+import sys
+import threading
 import time
 import traceback
 from collections import Counter
@@ -136,6 +138,23 @@ class MeteredClient:
         return response
 
 
+def start_simulator(mc, timeout=300):
+    """Start THOR. Exit if the controller has not answered within timeout seconds."""
+    finished = threading.Event()
+
+    def watch():
+        if finished.wait(timeout):
+            return
+        print("THOR controller did not answer within 5 minutes", file=sys.stderr, flush=True)
+        os._exit(1)
+
+    threading.Thread(target=watch, daemon=True).start()
+    try:
+        return mc.Sim()
+    finally:
+        finished.set()
+
+
 def close_sim(sim):
     if sim is not None:
         try:
@@ -222,7 +241,7 @@ def run_seed(root, seeds, seed, model, runner, mc, cell=None, cell_index=None, a
             try:
                 checkpoint({})
                 if sim is None:
-                    sim = mc.Sim()
+                    sim = start_simulator(mc)
                 if task is None:
                     if cell is None:
                         task, reach, attempts = generate(sim, seed, runner, mc)

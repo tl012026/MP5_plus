@@ -86,6 +86,14 @@ def test_describe_accepts_the_live_task_fields():
     assert row["object_type"] == "Mug"
 
 
+def test_simulator_start_returns_when_the_controller_answers():
+    class Ready:
+        def Sim(self):
+            return "controller"
+
+    assert run_batch_eval.start_simulator(Ready(), timeout=1) == "controller"
+
+
 def test_only_a_failed_build_is_retried():
     assert run_batch_eval.is_build_failure({"error": {"message": "task build failed: no_view"}})
     assert not run_batch_eval.is_build_failure({"error": {"message": "'disabled'"}})
