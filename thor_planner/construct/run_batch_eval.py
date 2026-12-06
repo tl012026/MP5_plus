@@ -437,11 +437,11 @@ def seed_build_failed(root, seed):
 
 
 def run_cell(root, index, cell, model, runner, mc, seeds, no_thinking=False):
-    """At most 5 failed builds. The next attempt runs only when the build fails.
+    """At most 20 failed builds. The next attempt runs only when the build fails.
     Any other error stops the cell. With gt, a later config runs only after gt succeeds.
     """
     needs_gt = "gt" in CONFIGS
-    for attempt in range(5):
+    for attempt in range(20):
         seed = cell_seed(index, attempt)
         if needs_gt:
             gt_row = read(raw(root, seed, "gt"))
