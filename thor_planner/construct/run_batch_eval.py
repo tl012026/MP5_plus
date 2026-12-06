@@ -21,13 +21,15 @@ from types import SimpleNamespace
 import build_general as bg
 import run_live as live
 
-CONFIGS = {
+ALL_CONFIGS = {
     "gt": ("gt", 0),
     "fixed": ("fixed", 0),
     "active": ("active", 0),
     "gated_only": ("gated_active", 0),
     "gated_approach": ("gated_active", 1),
+    "active_approach": ("active", 1),
 }
+CONFIGS = dict(ALL_CONFIGS)
 NO_THINKING = {"enable_thinking": False}
 OUTCOMES = {"success", "false_stop", "no_stop", "stop_empty", "stop_far"}
 
@@ -95,6 +97,16 @@ def equivalent(a, b):
 
 class TaskMismatch(RuntimeError):
     pass
+
+
+def place_saved_start(sim, task, attempts, expected):
+    """Stand on the saved start pose. The rebuilt scene must match the saved task."""
+    sim.step("Teleport", **expected["start"], raise_for_failure=True)
+    current = describe(sim, task, attempts)
+    if not equivalent(current, expected):
+        fields = [k for k in expected if not equivalent(current.get(k), expected[k])]
+        raise TaskMismatch("Initial task mismatch: " + ", ".join(fields))
+    return current
 
 
 class MeteredClient:
@@ -249,8 +261,10 @@ def run_seed(root, seeds, seed, model, runner, mc, cell=None, cell_index=None, a
                         attempts = (attempt or 0) + 1
                         if task is None:
                             raise RuntimeError("task build failed: " + str(why))
-                    current = describe(sim, task, attempts)
-                    if not expected:
+                    if expected:
+                        current = place_saved_start(sim, task, attempts, expected)
+                    else:
+                        current = describe(sim, task, attempts)
                         expected = current
                         save(task_path, expected)
                 else:
@@ -386,15 +400,23 @@ def successful_gt_seeds(root):
 
 def seeds_for_summary(root, seeds):
     """Keep every gt success already stored, plus the seeds this process is reporting."""
-    if "gt" not in CONFIGS:
-        return list(seeds)
     merged = successful_gt_seeds(root)
     seen = set(merged)
     for seed in seeds:
         if seed not in seen:
             merged.append(seed)
             seen.add(seed)
-    return merged
+    return sorted(merged)
+
+
+def summary_configs(root, seeds):
+    """Columns for the configs in this run and any config already stored for these seeds."""
+    names = []
+    for name in ALL_CONFIGS:
+        stored = any((root / "raw" / f"seed{seed}_{name}.json").exists() for seed in seeds)
+        if name in CONFIGS or stored:
+            names.append(name)
+    return names
 
 
 def summarize(root, seeds):
@@ -405,9 +427,10 @@ def summarize(root, seeds):
 
 
 def write_summary(root, seeds):
-    rows = {s: {cfg: read(raw(root, s, cfg)) for cfg in CONFIGS} for s in seeds}
+    configs = summary_configs(root, seeds)
+    rows = {s: {cfg: read(raw(root, s, cfg)) for cfg in configs} for s in seeds}
     tasks = {s: read(root / "tasks" / f"seed{s}.json") for s in seeds}
-    metrics = [config_metrics(cfg, rows) for cfg in CONFIGS]
+    metrics = [config_metrics(cfg, rows) for cfg in configs]
     buf = io.StringIO()
     writer = csv.DictWriter(buf, fieldnames=metrics[0].keys())
     writer.writeheader()
@@ -417,7 +440,7 @@ def write_summary(root, seeds):
     atomic_write(root / "summary.csv", buf.getvalue())
     total = sum(m["completed"] for m in metrics)
     lines = ["# Batch ablation", "",
-             f"Valid episodes {total}/{len(seeds)*len(CONFIGS)}, errors {sum(m['errors'] for m in metrics)}, "
+             f"Valid episodes {total}/{len(seeds)*len(configs)}, errors {sum(m['errors'] for m in metrics)}, "
              f"incomplete {sum(m['incomplete'] for m in metrics)}. Rates use each config's valid episodes as the denominator.", "",
              "| config | valid | errors | SR | false_stop | no_stop | mean steps | mean API | mean tokens | saving vs active | paired seeds |",
              "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
@@ -436,8 +459,8 @@ def write_summary(root, seeds):
                      f" | {frequencies(m['failed_conditions'])} | {m['token_known']} |")
     scenes, kinds, objects = Counter(), Counter(), Counter()
     compare_active = "active" in CONFIGS and "gated_approach" in CONFIGS
-    header = "| seed | room | condition | " + " | ".join(CONFIGS)
-    rule = "|---:|---|---|" + "---|" * len(CONFIGS)
+    header = "| seed | room | condition | " + " | ".join(configs)
+    rule = "|---:|---|---|" + "---|" * len(configs)
     if compare_active:
         header += " | active comparison"
         rule += "---|"
@@ -512,15 +535,16 @@ def acquire_cell(root, index):
     return handle
 
 
-def run_cell(root, index, cell, model, runner, mc, seeds, no_thinking=False):
+def run_cell(root, index, cell, model, runner, mc, seeds, no_thinking=False, only_attempt=None):
     """At most 20 attempts. Without gt, the next attempt runs only when the build fails.
     Any other error stops the cell. With gt, gt runs first. A failed build or a gt result
     other than success tries the next attempt. A later config runs only on the attempt
     where gt succeeded, from that attempt's start pose. If none succeeds, the cell is
-    recorded as unreachable and skipped.
+    recorded as unreachable and skipped. only_attempt runs that one saved attempt.
     """
     needs_gt = "gt" in CONFIGS
-    for attempt in range(20):
+    span = (only_attempt,) if only_attempt is not None else range(20)
+    for attempt in span:
         seed = cell_seed(index, attempt)
         if needs_gt:
             gt_row = read(raw(root, seed, "gt"))
@@ -542,7 +566,7 @@ def run_cell(root, index, cell, model, runner, mc, seeds, no_thinking=False):
         if seed_build_failed(root, seed):
             continue
         return None
-    if needs_gt:
+    if needs_gt and only_attempt is None:
         record_unreachable(root, index, cell)
     return None
 
@@ -558,10 +582,10 @@ def main(argv=None):
     p.add_argument("--configs", nargs="+")
     args = p.parse_args(argv)
     if args.configs:
-        missing = [name for name in args.configs if name not in CONFIGS]
+        missing = [name for name in args.configs if name not in ALL_CONFIGS]
         if missing:
             p.error("unknown config: " + ", ".join(missing))
-        chosen = {name: CONFIGS[name] for name in args.configs}
+        chosen = {name: ALL_CONFIGS[name] for name in args.configs}
         CONFIGS.clear()
         CONFIGS.update(chosen)
     if args.cells is None and not args.seeds:
@@ -577,6 +601,9 @@ def main(argv=None):
         cells = document["cells"]
         origin = int(document.get("cell_index", 0))
         listed = document.get("cell_indices")
+        listed_attempts = document.get("attempts")
+        if listed_attempts is not None and len(listed_attempts) != len(cells):
+            p.error("attempts must align with cells")
         winning = []
         kept = unreachable = 0
         if not args.summarize_only:
@@ -584,13 +611,14 @@ def main(argv=None):
             from generate import mc
             for offset, cell in enumerate(cells):
                 index = int(listed[offset]) if listed is not None else origin + offset
+                only_attempt = int(listed_attempts[offset]) if listed_attempts is not None else None
                 handle = acquire_cell(root, index)
                 if handle is None:
                     print(f"cell {index} already running", flush=True)
                     continue
                 try:
                     found = run_cell(root, index, cell, args.model, runner, mc, winning,
-                                     no_thinking=args.no_thinking)
+                                     no_thinking=args.no_thinking, only_attempt=only_attempt)
                 finally:
                     handle.close()
                 print(f"cell {index} seed {found}", flush=True)
@@ -622,9 +650,13 @@ def main(argv=None):
                     run_seed(root, seeds, seed, args.model, runner, mc, no_thinking=args.no_thinking)
     total = summarize(root, seeds)
     print(f"Valid episodes: {total}/{expected_count}. Summary: {root / 'summary.md'}", flush=True)
-    if cell_batch and "gt" in CONFIGS and not args.summarize_only:
-        print(f"Cells kept {kept}, unreachable {unreachable}, of {len(cells)}.", flush=True)
-        return 0 if kept + unreachable == len(cells) else 1
+    if cell_batch and not args.summarize_only:
+        if "gt" in CONFIGS:
+            print(f"Cells kept {kept}, unreachable {unreachable}, of {len(cells)}.", flush=True)
+            return 0 if kept + unreachable == len(cells) else 1
+        ready = sum(1 for seed in winning if all(
+            valid(read(raw(root, seed, cfg)), seed, cfg) for cfg in CONFIGS))
+        return 0 if ready == len(cells) else 1
     return 0 if args.summarize_only or total == expected_count else 1
 
 

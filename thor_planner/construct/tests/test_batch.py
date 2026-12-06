@@ -179,6 +179,67 @@ def test_without_gt_only_a_failed_build_is_retried(tmp_path, monkeypatch):
     assert not (root / "unreachable").exists()
 
 
+def test_saved_start_must_match_the_stored_task(monkeypatch):
+    expected = {"scene": "FloorPlan1", "start": {"position": {"x": 1.0}}}
+    teleports = []
+    sim = NS(step=lambda action, **kwargs: teleports.append(action))
+    monkeypatch.setattr(run_batch_eval, "describe", lambda *args: dict(expected))
+    assert run_batch_eval.place_saved_start(sim, {}, 1, expected)["scene"] == "FloorPlan1"
+    assert teleports == ["Teleport"]
+    monkeypatch.setattr(run_batch_eval, "describe", lambda *args: {"scene": "FloorPlan2"})
+    try:
+        run_batch_eval.place_saved_start(sim, {}, 1, expected)
+        raised = False
+    except run_batch_eval.TaskMismatch:
+        raised = True
+    assert raised
+
+
+def test_only_attempt_runs_that_saved_draw(tmp_path, monkeypatch):
+    saved = _use_configs(("active_approach",))
+    calls = []
+
+    def fake_run_seed(root, seeds, seed, model, runner, mc, cell=None, cell_index=None,
+                      attempt=None, no_thinking=False):
+        calls.append(attempt)
+        (root / "tasks").mkdir(exist_ok=True)
+        (root / "tasks" / f"seed{seed}.json").write_text("{}\n")
+
+    monkeypatch.setattr(run_batch_eval, "run_seed", fake_run_seed)
+    root = tmp_path / "cells"
+    (root / "raw").mkdir(parents=True)
+    try:
+        found = run_batch_eval.run_cell(
+            root, 13, {"room": "bedroom", "level": 3}, "m", None, None, [], only_attempt=18,
+        )
+    finally:
+        run_batch_eval.CONFIGS.clear()
+        run_batch_eval.CONFIGS.update(saved)
+    assert calls == [18] and found == 13018
+
+
+def test_summary_pairs_configs_already_stored(tmp_path):
+    saved = _use_configs(("active_approach",))
+    root = tmp_path / "shared"
+    (root / "raw").mkdir(parents=True)
+    (root / "tasks").mkdir()
+    for seed, cfg, outcome in (
+            (1000, "gt", "success"), (1000, "gated_approach", "false_stop"),
+            (2000, "gt", "success"), (2000, "gated_approach", "success")):
+        row = {"seed": seed, "config": cfg, "status": "complete", "outcome": outcome,
+               "steps": 4, "scene": "FloorPlan1"}
+        run_batch_eval.save(run_batch_eval.raw(root, seed, cfg), row)
+    try:
+        assert run_batch_eval.seeds_for_summary(root, [1000]) == [1000, 2000]
+        run_batch_eval.summarize(root, [1000])
+        text = (root / "summary.md").read_text()
+    finally:
+        run_batch_eval.CONFIGS.clear()
+        run_batch_eval.CONFIGS.update(saved)
+    assert "| seed | room | condition | gt | gated_approach | active_approach |" in text
+    assert "2000" in text
+
+
 def test_summary_keeps_gt_successes_from_other_workers(tmp_path):
     saved = _use_configs(("gt", "gated_approach"))
     root = tmp_path / "shared"
