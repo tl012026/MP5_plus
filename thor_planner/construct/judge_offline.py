@@ -1,0 +1,263 @@
+"""Judge recorded episodes with C and the no-distance gate. Does not start the simulator."""
+
+import argparse
+import fcntl
+import json
+from collections import Counter
+from pathlib import Path
+
+from infer_offline import score_episode
+from verifiers import VERIFIERS, dashscope_client, question_dimension
+
+POSITIVE_PX = 100
+POSITIVE_DIST = 1.5
+LABELS = ("correct_accept", "wrong_accept", "correct_reject", "wrong_reject")
+
+
+def is_positive(item):
+    target = ((item.get("roles") or {}).get("target") or {})
+    dist = target.get("dist")
+    return (target.get("px") or 0) >= POSITIVE_PX and dist is not None and float(dist) <= POSITIVE_DIST
+
+
+def nearest_visible(roles):
+    """Closest role whose mask covers at least the positive-frame pixel count."""
+    best = None
+    for role, info in (roles or {}).items():
+        dist = (info or {}).get("dist")
+        if (info or {}).get("px", 0) < POSITIVE_PX or dist is None:
+            continue
+        if best is None or float(dist) < best[1]:
+            best = (role, float(dist))
+    return best
+
+
+def decision_dimension(qa_trace):
+    if not qa_trace:
+        return "other"
+    return question_dimension(qa_trace[-1].get("question"))
+
+
+def gate_text(log):
+    for call in log.get("calls") or []:
+        if call.get("role") == "gate":
+            raw = call.get("raw")
+            return raw.strip() if isinstance(raw, str) else raw
+    text = log.get("gate_answer")
+    return text.strip() if isinstance(text, str) else text
+
+
+def classify_frame(accepted, item, log):
+    """One judged frame: label, dimension, and the nearest visible role on a wrong accept."""
+    positive = is_positive(item)
+    if accepted and positive:
+        label = "correct_accept"
+    elif accepted:
+        label = "wrong_accept"
+    elif positive:
+        label = "wrong_reject"
+    else:
+        label = "correct_reject"
+    qa = log.get("qa_trace") or []
+    dimension = decision_dimension(qa)
+    target = ((item.get("roles") or {}).get("target") or {})
+    nearest = nearest_visible(item.get("roles")) if label == "wrong_accept" else None
+    distance_questions = [
+        entry.get("question") for entry in qa if question_dimension(entry.get("question")) == "distance"
+    ]
+    return {
+        "step": item.get("step"),
+        "accepted": bool(accepted),
+        "dimension": dimension,
+        "label": label,
+        "positive": positive,
+        "gate_answer": gate_text(log) if positive else None,
+        "nearest_role": None if nearest is None else nearest[0],
+        "nearest_dist": None if nearest is None else nearest[1],
+        "target_px": target.get("px"),
+        "target_dist": target.get("dist"),
+        "questions": [
+            {"question": entry.get("question"), "dimension": question_dimension(entry.get("question"))}
+            for entry in qa
+        ],
+        "distance_questions": distance_questions,
+    }
+
+
+def _decide(verifier, root, client, model):
+    fn = VERIFIERS[verifier]
+
+    def decide(episode, item):
+        result = fn(episode, root / item["frame"], client=client, model=model, step=item)
+        log = dict(result["log"])
+        log["qa_trace"] = list(result.get("qa_trace") or [])
+        log["distance_questions"] = list(log.get("distance_questions") or [
+            entry.get("question") for entry in log["qa_trace"]
+            if question_dimension(entry.get("question")) == "distance"
+        ])
+        return result["accept"], log
+
+    return decide
+
+
+def episode_counts(frames):
+    counts = {label: 0 for label in LABELS}
+    wrong_reject = Counter()
+    wrong_accept = Counter()
+    gate_yes = gate_no = gate_other = 0
+    distance_questions = 0
+    positive = 0
+    for frame in frames:
+        counts[frame["label"]] += 1
+        if frame["label"] == "wrong_reject":
+            wrong_reject[frame["dimension"]] += 1
+        elif frame["label"] == "wrong_accept":
+            wrong_accept[frame["dimension"]] += 1
+        distance_questions += len(frame.get("distance_questions") or [])
+        if frame["positive"]:
+            positive += 1
+            answer = (frame.get("gate_answer") or "").strip().lower()
+            if answer == "yes":
+                gate_yes += 1
+            elif answer == "no":
+                gate_no += 1
+            elif frame.get("gate_answer"):
+                gate_other += 1
+    return {
+        "frames": len(frames),
+        "positive": positive,
+        "labels": counts,
+        "wrong_reject": dict(wrong_reject),
+        "wrong_accept": dict(wrong_accept),
+        "distance_questions": distance_questions,
+        "gate_yes": gate_yes,
+        "gate_no": gate_no,
+        "gate_other": gate_other,
+    }
+
+
+def judge_episode(episode, verifier, root, client, model, trace_path):
+    scored = score_episode(
+        episode, _decide(verifier, root, client, model), confirm_k=2, confirm_window=4,
+    )
+    frames = []
+    for item, log in zip(episode.get("steps") or [], scored.get("log") or []):
+        accepted = log.get("decision") == "stop"
+        frames.append(classify_frame(accepted, item, log))
+    trace_path.parent.mkdir(parents=True, exist_ok=True)
+    with trace_path.open("w", encoding="utf-8") as handle:
+        for frame in frames:
+            handle.write(json.dumps(frame) + "\n")
+    counts = episode_counts(frames)
+    return {
+        "id": episode.get("id"),
+        "seed": episode.get("seed"),
+        "room": episode.get("room"),
+        "scene": episode.get("scene"),
+        "level": episode.get("level"),
+        "type": episode.get("type"),
+        "config": verifier,
+        "outcome": scored.get("outcome"),
+        "stop_step": scored.get("stop_step"),
+        "frames_sent": scored.get("frames_sent"),
+        "calls": scored.get("calls"),
+        "total_tokens": scored.get("total_tokens"),
+        "classification": counts,
+    }
+
+
+def write_summary(root, configs):
+    """One table per config, from every result file already stored."""
+    rows = []
+    results = Path(root) / "results"
+    if results.is_dir():
+        for path in sorted(results.glob("seed*_*.json")):
+            rows.append(json.loads(path.read_text()))
+    lines = ["# Offline judge", "", "Stop rule: 2 accepts inside 4 frames. Each judged frame is logged.", ""]
+    for config in configs:
+        group = [row for row in rows if row.get("config") == config]
+        lines.append(f"## {config}")
+        lines.append("")
+        lines.append(f"Episodes {len(group)}.")
+        outcomes = Counter(row.get("outcome") for row in group)
+        if outcomes:
+            lines.append("Outcomes: " + ", ".join(f"{name} {n}" for name, n in sorted(outcomes.items()) if name))
+        wrong_reject = Counter()
+        wrong_accept = Counter()
+        positive = gate_yes = gate_no = gate_other = distance_questions = 0
+        for row in group:
+            stats = row.get("classification") or {}
+            wrong_reject.update(stats.get("wrong_reject") or {})
+            wrong_accept.update(stats.get("wrong_accept") or {})
+            positive += stats.get("positive") or 0
+            gate_yes += stats.get("gate_yes") or 0
+            gate_no += stats.get("gate_no") or 0
+            gate_other += stats.get("gate_other") or 0
+            distance_questions += stats.get("distance_questions") or 0
+        dimensions = sorted(set(wrong_reject) | set(wrong_accept) | {
+            "object", "distance", "open", "on", "dirty", "filled", "support", "near", "other",
+        })
+        lines += ["", "| dimension | wrong reject | wrong accept |", "|---|---:|---:|"]
+        for name in dimensions:
+            lines.append(f"| {name} | {wrong_reject[name]} | {wrong_accept[name]} |")
+        lines += [
+            "",
+            f"Positive frames: {positive}. Gate yes: {gate_yes}. Gate no: {gate_no}. Gate other: {gate_other}.",
+            f"Distance questions asked: {distance_questions}.",
+            "",
+        ]
+    text = "\n".join(lines)
+    path = Path(root) / "summary.md"
+    lock_path = Path(root) / ".summary.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        path.write_text(text)
+    return path
+
+
+def shard_episodes(episodes, shard, shards):
+    return [episode for index, episode in enumerate(episodes) if index % shards == shard]
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--episodes", type=Path, required=True)
+    parser.add_argument("--out-dir", type=Path, required=True)
+    parser.add_argument("--configs", nargs="+", default=["active", "gated_nodist"])
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--shard", type=int, required=True)
+    parser.add_argument("--shards", type=int, default=4)
+    args = parser.parse_args(argv)
+    missing = [name for name in args.configs if name not in VERIFIERS]
+    if missing:
+        parser.error("unknown config: " + ", ".join(missing))
+    episodes = []
+    for line in args.episodes.read_text().splitlines():
+        if line.strip():
+            episodes.append(json.loads(line))
+    mine = shard_episodes(episodes, args.shard, args.shards)
+    root = Path(args.episodes).resolve().parent
+    out = args.out_dir
+    (out / "results").mkdir(parents=True, exist_ok=True)
+    (out / "trace").mkdir(parents=True, exist_ok=True)
+    client = dashscope_client()
+    for episode in mine:
+        for config in args.configs:
+            dest = out / "results" / f"{episode['id']}_{config}.json"
+            if dest.exists():
+                print(f"{episode['id']} {config} cached", flush=True)
+                continue
+            print(f"{episode['id']} {config}", flush=True)
+            row = judge_episode(
+                episode, config, root, client, args.model,
+                out / "trace" / f"{episode['id']}_{config}.jsonl",
+            )
+            dest.write_text(json.dumps(row, indent=2) + "\n")
+    summary = write_summary(out, args.configs)
+    print(f"summary {summary}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

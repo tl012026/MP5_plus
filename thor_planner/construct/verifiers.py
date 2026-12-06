@@ -307,9 +307,29 @@ def answer_distance(question, answer):
     return None
 
 
-def verify_active(episode, frame, http=None, client=None, model=None, extra_body=None, step=None):
-    system = _prompt("active_perception_system.txt")
-    query = _prompt("active_perception_query.txt")
+def question_dimension(question):
+    """First matching keyword rule. The order keeps placement off the toggle word."""
+    text = question or ""
+    rules = (
+        ("distance", r"\b(?:how far|how close|distance|met(?:er|re)s?|within\s+\d|far away)\b"),
+        ("open", r"\b(?:open|closed|ajar)\b"),
+        ("dirty", r"\b(?:dirty|clean)\b"),
+        ("filled", r"\b(?:filled|empty|liquid)\b"),
+        ("on", r"\b(?:turned on|turned off|switched on|switched off|toggled|on or off)\b"),
+        ("near", r"\b(?:next to|beside|nearby|near)\b"),
+        ("support", r"\b(?:on the|counter|sink|table|sofa|bed|desk|shelf|cabinet|dresser|island|nightstand)\b"),
+        ("object", r"\b(?:which|visible|definitely a|what objects|is there a)\b"),
+    )
+    for name, pattern in rules:
+        if re.search(pattern, text, re.I):
+            return name
+    return "other"
+
+
+def verify_active(episode, frame, http=None, client=None, model=None, extra_body=None, step=None,
+                  system_name="active_perception_system.txt", query_name="active_perception_query.txt"):
+    system = _prompt(system_name)
+    query = _prompt(query_name)
     answerer = _prompt("gpt-vision-active_perception_system.txt")
     ask = _caller(http, client, model, "questioner", extra_body)
     answer = _caller(http, client, model, "answerer", extra_body)
@@ -396,7 +416,47 @@ def verify_gated_active(episode, frame, http=None, client=None, model=None, extr
     log["tokens"] += _token_total([gate])
     log["latency"] += gate["latency"]
     log["gate_passed"] = passed
+    log["gate_answer"] = gate["raw"].strip()
     return result
 
 
-VERIFIERS = {"fixed": verify_fixed, "active": verify_active, "gt": verify_gt}
+def verify_gated_nodist(episode, frame, http=None, client=None, model=None, extra_body=None, step=None):
+    """Gate, then the questioner who is told not to ask about distance."""
+    category = type_word(episode["type"])
+    prompt = f"Is a {category} clearly visible and close to the camera (about 1.5 m or less)? Reply only yes or no."
+    messages = [{"role": "user", "content": [
+        {"type": "image_path", "path": str(frame)}, {"type": "text", "text": prompt},
+    ]}]
+    gate = _timed(_caller(http, client, model, "gate", extra_body), messages, "gate", max_tokens=8)
+    answer = gate["raw"].strip().lower()
+    gate["parsed"] = answer if answer in ("yes", "no") else None
+    gate["parse_fail"] = gate["parsed"] is None
+    passed = answer == "yes"
+    if passed:
+        result = verify_active(
+            episode, frame, http=http, client=client, model=model, extra_body=extra_body, step=step,
+            system_name="gated_nodist_system.txt", query_name="gated_nodist_query.txt",
+        )
+        log = result["log"]
+    else:
+        log = dict(calls=[], tokens=0, latency=0.0, rounds=0, decision="continue",
+                   raw=gate["raw"], parse_fail=gate["parse_fail"])
+        result = {"accept": False, "log": log, "estimated_distance": None, "qa_trace": []}
+    log["calls"].insert(0, gate)
+    log["tokens"] += _token_total([gate])
+    log["latency"] += gate["latency"]
+    log["gate_passed"] = passed
+    log["gate_answer"] = gate["raw"].strip()
+    log["distance_questions"] = [
+        item["question"] for item in result.get("qa_trace") or []
+        if question_dimension(item.get("question")) == "distance"
+    ]
+    return result
+
+
+VERIFIERS = {
+    "fixed": verify_fixed,
+    "active": verify_active,
+    "gt": verify_gt,
+    "gated_nodist": verify_gated_nodist,
+}
