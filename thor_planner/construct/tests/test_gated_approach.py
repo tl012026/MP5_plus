@@ -18,6 +18,29 @@ def sdk(answers):
     return NS(chat=NS(completions=NS(create=Mock(side_effect=replies))))
 
 
+def test_gated_keeps_the_original_distance_prompt(tmp_path):
+    from verifiers import VERIFIERS, verify_gated_active
+    assert VERIFIERS["gated"] is verify_gated_active
+    frame = tmp_path / "frame.jpg"
+    frame.write_bytes(b"image")
+    prompts = []
+    answers = iter(["yes", '{"status": 2, "query": {"type": "", "question": ""}}'])
+
+    def create(**kwargs):
+        text = kwargs["messages"][0]["content"]
+        if isinstance(text, list):
+            text = " ".join(part.get("text", "") for part in text)
+        prompts.append(text)
+        return NS(choices=[NS(message=NS(content=next(answers)))],
+                  usage=NS(prompt_tokens=1, completion_tokens=1))
+
+    client = NS(chat=NS(completions=NS(create=Mock(side_effect=create))))
+    result = verify_gated_active({"type": "Mug", "task_text": "Find the mug."}, frame, client=client, model="test")
+    assert result["accept"] is True
+    assert "Ask about the distance condition explicitly" in prompts[1]
+    assert "Do not ask any question about distance." not in prompts[1]
+
+
 @pytest.mark.parametrize('answer', ['no', 'yes, possibly', ''])
 def test_gate_rejects_without_active(tmp_path, answer):
     frame = tmp_path / 'frame.jpg'

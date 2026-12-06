@@ -458,5 +458,6 @@ VERIFIERS = {
     "fixed": verify_fixed,
     "active": verify_active,
     "gt": verify_gt,
+    "gated": verify_gated_active,
     "gated_nodist": verify_gated_nodist,
 }
