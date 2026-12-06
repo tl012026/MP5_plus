@@ -62,6 +62,36 @@ def test_summary_covers_only_configs_that_ran(tmp_path):
         run_batch_eval.CONFIGS.update(saved)
 
 
+def test_describe_accepts_the_live_task_fields():
+    class Controller:
+        last_event = NS(metadata={"agent": {
+            "position": {"x": 0.0, "y": 0.9, "z": 0.0},
+            "rotation": {"y": 0.0},
+            "cameraHorizon": 30,
+            "isStanding": True,
+        }})
+
+    class Sim:
+        c = Controller()
+        objs = []
+
+    task = {
+        "scene": "FloorPlan12", "level": 2, "task_text": "Find the mug.", "type": "Mug",
+        "kinds": ["dirty"], "req": {"dirty": True}, "anchor": None, "roles": {"target": "mug|1"},
+        "spec": {"target": {}},
+    }
+    row = run_batch_eval.describe(Sim(), task, 1)
+    assert row["disabled"] == []
+    assert row["lights"] is None
+    assert row["object_type"] == "Mug"
+
+
+def test_only_a_failed_build_is_retried():
+    assert run_batch_eval.is_build_failure({"error": {"message": "task build failed: no_view"}})
+    assert not run_batch_eval.is_build_failure({"error": {"message": "'disabled'"}})
+    assert not run_batch_eval.is_build_failure({})
+
+
 def test_bearing_matches_the_width_checks():
     width, height, fov = 960, 720, 60
     assert bearing_at(480, width, height, fov) == 0.0

@@ -79,7 +79,8 @@ def describe(sim, task, attempts):
             relevant[obj["objectId"]] = state
     return dict(scene=task["scene"], level=task["level"], task=task["task_text"], object_type=task["type"],
                 kinds=task["kinds"], req=task["req"], anchor=task["anchor"], roles=task["roles"],
-                spec=task["spec"], disabled=sorted(task["disabled"]), lights=task["lights"],
+                spec=task.get("spec") or {}, disabled=sorted(task.get("disabled") or []),
+                lights=task.get("lights"),
                 start=pose, objects=relevant, generation_attempts=attempts)
 
 
@@ -166,7 +167,8 @@ def task_cells_from_episodes(path):
 
 
 def build_attempt(sim, room, level, seed):
-    """Same draw as the offline recorder, with a seed of 1000 * cell + attempt."""
+    """One draw in the same order as run_live.run. The seed is 1000 * cell + attempt."""
+    bg.load_package()
     rng = random.Random(seed)
     scene = rng.choice(bg.SCENES[room])
     task, why = bg.build(sim, room, scene, level, rng)
@@ -174,14 +176,9 @@ def build_attempt(sim, room, level, seed):
         return None, None, why
     if bg.find_view(sim, task, rng) is None:
         return None, None, "no_view"
-    reach = sim.step("GetReachablePositions", raise_for_failure=True).metadata["actionReturn"]
+    reach = sim.step("GetReachablePositions").metadata.get("actionReturn") or []
     if live.pick_start(sim, reach, task, rng) is None:
         return None, None, "no_start"
-    if "support" in task["kinds"]:
-        task["req"]["support_word"] = task["req"]["support"]
-    instruction = bg.instruction_text(task["type"], task["kinds"], task["req"], task["anchor"])
-    task["task_text"] = bg.task_text_for(instruction)
-    task["violates"] = {role: role[2:] for role in task["roles"] if role.startswith("d_")}
     return task, reach, "ok"
 
 
@@ -287,7 +284,7 @@ def run_seed(root, seeds, seed, model, runner, mc, cell=None, cell_index=None, a
             except Exception as exc:
                 cause = exc.__cause__ or exc
                 error = dict(error_type=type(exc).__name__, cause_type=type(cause).__name__,
-                             http_status=getattr(cause, "status_code", None))
+                             http_status=getattr(cause, "status_code", None), message=str(exc))
                 error["stack"] = [f"{Path(f.filename).name}:{f.lineno} in {f.name}"
                                   for f in traceback.extract_tb(exc.__traceback__)[-5:]]
                 if isinstance(exc, TaskMismatch):
@@ -429,19 +426,31 @@ def summarize(root, seeds):
     return total
 
 
+def is_build_failure(row):
+    error = row.get("error") or {}
+    message = error.get("message") if isinstance(error, dict) else None
+    return isinstance(message, str) and message.startswith("task build failed")
+
+
+def seed_build_failed(root, seed):
+    return any(is_build_failure(read(raw(root, seed, cfg))) for cfg in CONFIGS)
+
+
 def run_cell(root, index, cell, model, runner, mc, seeds, no_thinking=False):
-    """Up to 20 attempts. With gt, later configs run only after gt succeeds.
-    Without gt, attempt 0 is used, and the next attempt runs only when the build fails.
+    """At most 5 failed builds. The next attempt runs only when the build fails.
+    Any other error stops the cell. With gt, a later config runs only after gt succeeds.
     """
     needs_gt = "gt" in CONFIGS
-    for attempt in range(20):
+    for attempt in range(5):
         seed = cell_seed(index, attempt)
         if needs_gt:
             gt_row = read(raw(root, seed, "gt"))
+            if is_build_failure(gt_row):
+                continue
             if gt_row.get("status") == "error":
-                continue
+                return None
             if valid(gt_row, seed, "gt") and gt_row.get("outcome") != "success":
-                continue
+                return None
         trial = list(seeds) + [seed]
         run_seed(root, trial, seed, model, runner, mc, cell=cell, cell_index=index, attempt=attempt,
                  no_thinking=no_thinking)
@@ -450,10 +459,15 @@ def run_cell(root, index, cell, model, runner, mc, seeds, no_thinking=False):
             if valid(gt_row, seed, "gt") and gt_row.get("outcome") == "success":
                 seeds.append(seed)
                 return seed
-            continue
+            if is_build_failure(gt_row):
+                continue
+            return None
         if (root / "tasks" / f"seed{seed}.json").exists():
             seeds.append(seed)
             return seed
+        if seed_build_failed(root, seed):
+            continue
+        return None
     return None
 
 
