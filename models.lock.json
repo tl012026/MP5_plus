@@ -51,6 +51,23 @@
       },
       "placed_date": "2026-11-13",
       "verified_date": "2026-11-14"
+    },
+    "minellm_caption_delta": {
+      "source": "huggingface:IranQin/MineLLM",
+      "hf_path": "Mine_52k_caption_Vicuna_13b_v1.5_epoch_3_mlp2x_gelu/",
+      "hf_commit": "030971fd70f44ffe4e7d9bbe4f52e8d66d08c925",
+      "real_path": "/scratch/wz2999/models/minellm/Mine_52k_caption_Vicuna_13b_v1.5_epoch_3_mlp2x_gelu/",
+      "symlink": null,
+      "use": "MINELLM_DELTA=<real_path>pytorch_model.pt (passed as --delta_ckpt_path). Caption-data checkpoint per the naming in LAMM/src/scripts/train_lamm2d_mc_v1.5_caption_slurm.sh; same keys and shapes as minellm_delta, different values.",
+      "files": {
+        "pytorch_model.pt": { "size": 165228971, "sha256": "689b99423df7ae304d0b03dd54b82e2d47623b7d420bd9bd7ab80c5f1cacdc40", "hf_lfs_match": true },
+        "tokenizer.model": { "size": 499723, "sha256": "9e556afd44213b6bd1be2b850ebbbd98f5481437a8021afaf58ee7fb1818d347", "hf_lfs_match": true },
+        "config.json": { "size": 714, "sha256": "06dbef49bbbb1a10b38958d7c2e5986e602ff1ddad4603c763ce38ea721ef426", "hf_git_blob_match": true },
+        "special_tokens_map.json": { "size": 437, "sha256": "4452b845ab9ca2afa863f59f1411a959e8a32bb4334e264b0e71d5d17dd4dcb9", "hf_git_blob_match": true },
+        "tokenizer_config.json": { "size": 956, "sha256": "376831f09146ae0dd589ec287450ba0f6e171df8987d6531b7bb05788cc2ad23", "hf_git_blob_match": true }
+      },
+      "downloaded_date": "2026-12-06",
+      "verified_date": "2026-12-06"
     }
   }
 }

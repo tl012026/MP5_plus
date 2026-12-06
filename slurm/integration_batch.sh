@@ -284,6 +284,8 @@ if [ "$MINELLM_MODE" = "real" ]; then
     minellm_wait_ready || { say '```'; tail -n 40 "$MINELLM_LOG" | redact >> "$SUMMARY"; say '```'; fail "MineLLM did not become ready"; }
     say "- Ready after **${MINELLM_READY_SECONDS} s**; GPU memory: \`$(nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader 2>&1)\`"
     grep -q "Loading delta checkpoint" "$MINELLM_LOG" && say "- Log confirms the MineLLM delta checkpoint was loaded."
+    delta_used=${MINELLM_DELTA:-$MINELLM_SRC/../ckpt/Mine_52k_Vicuna_13b_v1.5_epoch_3_mlp2x_gelu/pytorch_model.pt}
+    say "- MineLLM delta: \`$delta_used\` ($( [ -n "${MINELLM_DELTA:-}" ] && echo "MINELLM_DELTA" || echo "server default"), sha256 $(sha256sum "$delta_used" 2>/dev/null | cut -c1-12))"
     grep -q "while .* not found" "$MINELLM_LOG" && say "- **WARNING: delta checkpoint not found; server is plain Vicuna.**"
 elif [ "$MINELLM_MODE" = "fake" ]; then
     MINELLM_LOG="$MINELLM_LOG_DIR/fake_minellm_${JOB}.log"
