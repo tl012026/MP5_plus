@@ -22,12 +22,11 @@ import build_general as bg
 import run_live as live
 
 CONFIGS = {
-    "gt": ("gt", 0, False),
-    "fixed": ("fixed", 0, False),
-    "active": ("active", 0, False),
-    "gated_only": ("gated_active", 0, False),
-    "gated_approach": ("gated_active", 1, False),
-    "gated_planner": ("gated_active", 0, True),
+    "gt": ("gt", 0),
+    "fixed": ("fixed", 0),
+    "active": ("active", 0),
+    "gated_only": ("gated_active", 0),
+    "gated_approach": ("gated_active", 1),
 }
 NO_THINKING = {"enable_thinking": False}
 OUTCOMES = {"success", "false_stop", "no_stop", "stop_empty", "stop_far"}
@@ -217,7 +216,7 @@ def run_seed(root, seeds, seed, model, runner, mc, cell=None, cell_index=None, a
     sim = task = reach = attempts = None
     try:
         for cfg in pending:
-            verifier, approach, use_planner = CONFIGS[cfg]
+            verifier, approach = CONFIGS[cfg]
             if "gt" in CONFIGS and cfg != "gt":
                 gt_row = read(raw(root, seed, "gt"))
                 if not (valid(gt_row, seed, "gt") and gt_row.get("outcome") == "success"):
@@ -273,19 +272,15 @@ def run_seed(root, seeds, seed, model, runner, mc, cell=None, cell_index=None, a
                     base[key] = expected[key]
                 stats = dict(approach_moves=0, approach_attempts=0)
                 log_path = root / "steps" / f"seed{seed}_{cfg}.jsonl"
+                frame_dir = None if verifier == "gt" else root / "frames" / f"seed{seed}_{cfg}"
                 args = SimpleNamespace(verifier=verifier, model=model, approach_steps=approach,
                                        confirm_k=2, confirm_window=4, max_steps=300,
-                                       no_thinking=no_thinking, step_log=None if verifier == "gt" else log_path)
+                                       no_thinking=no_thinking, step_log=None if verifier == "gt" else log_path,
+                                       frame_dir=frame_dir)
                 if verifier != "gt":
                     log_path.parent.mkdir(parents=True, exist_ok=True)
                     meter = MeteredClient(runner.dashscope_client(), checkpoint)
-                if use_planner:
-                    import planner as planner_mod
-                    events = planner_mod.PlannerStream(
-                        sim.c, reach, task, meter, model, body,
-                        step_log=log_path, max_steps=300,
-                    )
-                elif approach:
+                if approach:
                     events = runner.approach_observations(sim.c, reach, stats)
                 else:
                     events = runner.observations(sim.c, reach)
