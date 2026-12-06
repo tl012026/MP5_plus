@@ -137,3 +137,59 @@ def test_nodist_gate_blocks_the_questioner_until_yes(tmp_path, monkeypatch):
     assert "Do not ask any question about distance." in prompts[1]
     assert "Ask about the distance condition explicitly" not in prompts[1]
     assert passed["log"]["distance_questions"] == ["How far is the mug in meters?"]
+
+
+def _accept_all(episode, frame, http=None, client=None, model=None, extra_body=None, step=None):
+    _accept_all.seen.append(extra_body)
+    return {
+        "accept": True, "qa_trace": [],
+        "log": {"decision": "stop", "calls": [], "tokens": 0, "rounds": 1},
+    }
+
+
+def test_stop_window_and_thinking_flag_reach_the_verifier(tmp_path, monkeypatch):
+    _accept_all.seen = []
+    monkeypatch.setitem(judge_offline.VERIFIERS, "gated_nodist", _accept_all)
+    episode = {
+        "id": "L1_001_FloorPlan26",
+        "steps": [
+            {"step": 1, "frame": "frames/a.jpg", "roles": {"target": {"px": 0, "dist": 3.0}}},
+            {"step": 6, "frame": "frames/b.jpg", "roles": {"target": {"px": 0, "dist": 3.0}}},
+        ],
+    }
+    wide = judge_offline.judge_episode(
+        episode, "gated_nodist", tmp_path, object(), "qwen3-vl-plus",
+        tmp_path / "wide.jsonl", confirm_k=2, confirm_window=10, max_frames=300,
+        extra_body={"enable_thinking": False},
+    )
+    assert wide["stop_step"] == 6
+    assert wide["frames_sent"] == 2
+    assert _accept_all.seen == [{"enable_thinking": False}, {"enable_thinking": False}]
+    narrow = judge_offline.judge_episode(
+        episode, "gated_nodist", tmp_path, object(), "qwen3-vl-plus",
+        tmp_path / "narrow.jsonl", confirm_k=2, confirm_window=4, max_frames=300,
+        extra_body={"enable_thinking": False},
+    )
+    assert narrow["stop_step"] is None
+    assert narrow["outcome"] == "no_stop"
+    trace = (tmp_path / "wide.jsonl").read_text().strip().splitlines()
+    assert len(trace) == 2
+    assert json.loads(trace[0])["label"] == "wrong_accept"
+
+
+def test_summary_reads_task_ids_and_the_requested_window(tmp_path):
+    results = tmp_path / "results"
+    results.mkdir()
+    (results / "L1_001_FloorPlan26_gated_nodist.json").write_text(json.dumps({
+        "id": "L1_001_FloorPlan26", "config": "gated_nodist", "outcome": "success",
+        "classification": {
+            "wrong_reject": {"object": 1}, "wrong_accept": {},
+            "positive": 1, "gate_yes": 1, "gate_no": 0, "gate_other": 0,
+            "distance_questions": 0,
+        },
+    }))
+    judge_offline.write_summary(tmp_path, ["gated_nodist"], confirm_k=2, confirm_window=10)
+    text = (tmp_path / "summary.md").read_text()
+    assert "Stop rule: 2 accepts inside 10 frames." in text
+    assert "Episodes 1." in text
+    assert "| object | 1 | 0 |" in text

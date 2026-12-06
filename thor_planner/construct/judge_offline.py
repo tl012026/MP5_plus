@@ -4,6 +4,7 @@ import argparse
 import fcntl
 import json
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from infer_offline import score_episode
@@ -84,11 +85,14 @@ def classify_frame(accepted, item, log):
     }
 
 
-def _decide(verifier, root, client, model):
+def _decide(verifier, root, client, model, extra_body=None):
     fn = VERIFIERS[verifier]
 
     def decide(episode, item):
-        result = fn(episode, root / item["frame"], client=client, model=model, step=item)
+        result = fn(
+            episode, root / item["frame"], client=client, model=model,
+            extra_body=extra_body, step=item,
+        )
         log = dict(result["log"])
         log["qa_trace"] = list(result.get("qa_trace") or [])
         log["distance_questions"] = list(log.get("distance_questions") or [
@@ -136,9 +140,11 @@ def episode_counts(frames):
     }
 
 
-def judge_episode(episode, verifier, root, client, model, trace_path):
+def judge_episode(episode, verifier, root, client, model, trace_path,
+                  confirm_k=2, confirm_window=4, max_frames=None, extra_body=None):
     scored = score_episode(
-        episode, _decide(verifier, root, client, model), confirm_k=2, confirm_window=4,
+        episode, _decide(verifier, root, client, model, extra_body),
+        max_frames=max_frames, confirm_k=confirm_k, confirm_window=confirm_window,
     )
     frames = []
     for item, log in zip(episode.get("steps") or [], scored.get("log") or []):
@@ -166,14 +172,19 @@ def judge_episode(episode, verifier, root, client, model, trace_path):
     }
 
 
-def write_summary(root, configs):
+def write_summary(root, configs, confirm_k=2, confirm_window=4):
     """One table per config, from every result file already stored."""
     rows = []
     results = Path(root) / "results"
     if results.is_dir():
-        for path in sorted(results.glob("seed*_*.json")):
+        for path in sorted(results.glob("*.json")):
             rows.append(json.loads(path.read_text()))
-    lines = ["# Offline judge", "", "Stop rule: 2 accepts inside 4 frames. Each judged frame is logged.", ""]
+    lines = [
+        "# Offline judge",
+        "",
+        f"Stop rule: {confirm_k} accepts inside {confirm_window} frames. Each judged frame is logged.",
+        "",
+    ]
     for config in configs:
         group = [row for row in rows if row.get("config") == config]
         lines.append(f"## {config}")
@@ -220,6 +231,16 @@ def shard_episodes(episodes, shard, shards):
     return [episode for index, episode in enumerate(episodes) if index % shards == shard]
 
 
+def select_episodes(episodes, ids=None, regenerated=False):
+    chosen = episodes
+    if ids:
+        wanted = set(ids)
+        chosen = [episode for episode in chosen if episode.get("id") in wanted]
+    if regenerated:
+        chosen = [episode for episode in chosen if episode.get("regenerated")]
+    return chosen
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--episodes", type=Path, required=True)
@@ -228,7 +249,17 @@ def main(argv=None):
     parser.add_argument("--model", required=True)
     parser.add_argument("--shard", type=int, required=True)
     parser.add_argument("--shards", type=int, default=4)
+    parser.add_argument("--ids", nargs="*", help="Judge only these episode ids, in file order")
+    parser.add_argument("--regenerated", action="store_true",
+                        help="Judge only episodes marked regenerated")
+    parser.add_argument("--extra-body", default=None,
+                        help="JSON object passed through on each model call, such as a thinking flag")
+    parser.add_argument("--confirm-k", type=int, default=2)
+    parser.add_argument("--confirm-window", type=int, default=4)
+    parser.add_argument("--max-frames", type=int)
+    parser.add_argument("--workers", type=int, default=1)
     args = parser.parse_args(argv)
+    extra_body = json.loads(args.extra_body) if args.extra_body else None
     missing = [name for name in args.configs if name not in VERIFIERS]
     if missing:
         parser.error("unknown config: " + ", ".join(missing))
@@ -236,13 +267,15 @@ def main(argv=None):
     for line in args.episodes.read_text().splitlines():
         if line.strip():
             episodes.append(json.loads(line))
+    episodes = select_episodes(episodes, args.ids, args.regenerated)
     mine = shard_episodes(episodes, args.shard, args.shards)
     root = Path(args.episodes).resolve().parent
     out = args.out_dir
     (out / "results").mkdir(parents=True, exist_ok=True)
     (out / "trace").mkdir(parents=True, exist_ok=True)
     client = dashscope_client()
-    for episode in mine:
+
+    def run(episode):
         for config in args.configs:
             dest = out / "results" / f"{episode['id']}_{config}.json"
             if dest.exists():
@@ -252,9 +285,18 @@ def main(argv=None):
             row = judge_episode(
                 episode, config, root, client, args.model,
                 out / "trace" / f"{episode['id']}_{config}.jsonl",
+                confirm_k=args.confirm_k, confirm_window=args.confirm_window,
+                max_frames=args.max_frames, extra_body=extra_body,
             )
             dest.write_text(json.dumps(row, indent=2) + "\n")
-    summary = write_summary(out, args.configs)
+
+    if args.workers > 1:
+        with ThreadPoolExecutor(max_workers=args.workers) as pool:
+            list(pool.map(run, mine))
+    else:
+        for episode in mine:
+            run(episode)
+    summary = write_summary(out, args.configs, args.confirm_k, args.confirm_window)
     print(f"summary {summary}", flush=True)
     return 0
 
