@@ -367,7 +367,44 @@ def frequencies(counts):
     return ", ".join(f"{key} x {n}" for key, n in sorted(counts.items())) or "-"
 
 
+def successful_gt_seeds(root):
+    """Seeds whose saved gt row is a completed success. One cell can have only one."""
+    found = []
+    raw_dir = root / "raw"
+    if not raw_dir.is_dir():
+        return found
+    for path in sorted(raw_dir.glob("seed*_gt.json")):
+        stem = path.name.split("_", 1)[0]
+        if not stem.startswith("seed"):
+            continue
+        seed = int(stem[4:])
+        row = read(path)
+        if valid(row, seed, "gt") and row.get("outcome") == "success":
+            found.append(seed)
+    return found
+
+
+def seeds_for_summary(root, seeds):
+    """Keep every gt success already stored, plus the seeds this process is reporting."""
+    if "gt" not in CONFIGS:
+        return list(seeds)
+    merged = successful_gt_seeds(root)
+    seen = set(merged)
+    for seed in seeds:
+        if seed not in seen:
+            merged.append(seed)
+            seen.add(seed)
+    return merged
+
+
 def summarize(root, seeds):
+    with (root / ".summary.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        seeds = seeds_for_summary(root, seeds)
+        return write_summary(root, seeds)
+
+
+def write_summary(root, seeds):
     rows = {s: {cfg: read(raw(root, s, cfg)) for cfg in CONFIGS} for s in seeds}
     tasks = {s: read(root / "tasks" / f"seed{s}.json") for s in seeds}
     metrics = [config_metrics(cfg, rows) for cfg in CONFIGS]
@@ -450,38 +487,63 @@ def seed_build_failed(root, seed):
     return any(is_build_failure(read(raw(root, seed, cfg))) for cfg in CONFIGS)
 
 
+def gt_succeeded(row, seed):
+    return valid(row, seed, "gt") and row.get("outcome") == "success"
+
+
+def record_unreachable(root, index, cell):
+    """The cell had no gt success in 20 attempts, so later configs are not run."""
+    path = root / "unreachable" / f"cell{index:02d}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    save(path, dict(cell=index, room=cell.get("room"), level=cell.get("level"),
+                    attempts=20, status="unreachable"))
+
+
+def acquire_cell(root, index):
+    """One worker per cell. Shared output files are already named by cell and seed."""
+    directory = root / "locks"
+    directory.mkdir(parents=True, exist_ok=True)
+    handle = (directory / f"cell{index:02d}.lock").open("a")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        return None
+    return handle
+
+
 def run_cell(root, index, cell, model, runner, mc, seeds, no_thinking=False):
-    """At most 20 failed builds. The next attempt runs only when the build fails.
-    Any other error stops the cell. With gt, a later config runs only after gt succeeds.
+    """At most 20 attempts. Without gt, the next attempt runs only when the build fails.
+    Any other error stops the cell. With gt, gt runs first. A failed build or a gt result
+    other than success tries the next attempt. A later config runs only on the attempt
+    where gt succeeded, from that attempt's start pose. If none succeeds, the cell is
+    recorded as unreachable and skipped.
     """
     needs_gt = "gt" in CONFIGS
     for attempt in range(20):
         seed = cell_seed(index, attempt)
         if needs_gt:
             gt_row = read(raw(root, seed, "gt"))
-            if is_build_failure(gt_row):
+            if gt_row.get("status") == "error" or (
+                    valid(gt_row, seed, "gt") and gt_row.get("outcome") != "success"):
                 continue
-            if gt_row.get("status") == "error":
-                return None
-            if valid(gt_row, seed, "gt") and gt_row.get("outcome") != "success":
-                return None
         trial = list(seeds) + [seed]
         run_seed(root, trial, seed, model, runner, mc, cell=cell, cell_index=index, attempt=attempt,
                  no_thinking=no_thinking)
         if needs_gt:
             gt_row = read(raw(root, seed, "gt"))
-            if valid(gt_row, seed, "gt") and gt_row.get("outcome") == "success":
+            if gt_succeeded(gt_row, seed):
                 seeds.append(seed)
                 return seed
-            if is_build_failure(gt_row):
-                continue
-            return None
+            continue
         if (root / "tasks" / f"seed{seed}.json").exists():
             seeds.append(seed)
             return seed
         if seed_build_failed(root, seed):
             continue
         return None
+    if needs_gt:
+        record_unreachable(root, index, cell)
     return None
 
 
@@ -510,47 +572,60 @@ def main(argv=None):
     root.mkdir(parents=True, exist_ok=True)
     for name in ("raw", "tasks"):
         (root / name).mkdir(exist_ok=True)
-    with (root / ".batch.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            p.exit(2, "A batch is already running in this output directory.\n")
-        if args.cells is not None:
-            document = json.loads(Path(args.cells).read_text(encoding="utf-8"))
-            cells = document["cells"]
-            origin = int(document.get("cell_index", 0))
-            listed = document.get("cell_indices")
-            winning = []
-            if not args.summarize_only:
-                from . import run_min_integrated as runner
-                from generate import mc
-                for offset, cell in enumerate(cells):
-                    index = int(listed[offset]) if listed is not None else origin + offset
+    if args.cells is not None:
+        document = json.loads(Path(args.cells).read_text(encoding="utf-8"))
+        cells = document["cells"]
+        origin = int(document.get("cell_index", 0))
+        listed = document.get("cell_indices")
+        winning = []
+        kept = unreachable = 0
+        if not args.summarize_only:
+            from . import run_min_integrated as runner
+            from generate import mc
+            for offset, cell in enumerate(cells):
+                index = int(listed[offset]) if listed is not None else origin + offset
+                handle = acquire_cell(root, index)
+                if handle is None:
+                    print(f"cell {index} already running", flush=True)
+                    continue
+                try:
                     found = run_cell(root, index, cell, args.model, runner, mc, winning,
                                      no_thinking=args.no_thinking)
-                    print(f"cell {index} seed {found}", flush=True)
-            else:
-                winning = sorted(int(path.name.split("_")[0][4:])
-                                 for path in (root / "raw").glob("seed*_gt.json"))
-            seeds = winning
-            expected_count = len(cells) * len(CONFIGS)
+                finally:
+                    handle.close()
+                print(f"cell {index} seed {found}", flush=True)
+                if found is not None:
+                    kept += 1
+                elif (root / "unreachable" / f"cell{index:02d}.json").exists():
+                    unreachable += 1
         else:
-            seeds = list(args.seeds)
-            expected_count = len(seeds) * len(CONFIGS)
-            if not args.summarize_only:
+            winning = sorted(int(path.name.split("_")[0][4:])
+                             for path in (root / "raw").glob("seed*_gt.json"))
+        seeds = winning
+        expected_count = len(cells) * len(CONFIGS)
+        cell_batch = True
+    else:
+        seeds = list(args.seeds)
+        expected_count = len(seeds) * len(CONFIGS)
+        kept = unreachable = 0
+        cell_batch = False
+        if not args.summarize_only:
+            for seed in seeds:
+                for cfg in CONFIGS:
+                    rec = read(raw(root, seed, cfg))
+                    if cfg != "gt" and rec.get("model") and rec["model"] != args.model:
+                        p.error(f"seed {seed}/{cfg} belongs to a different model in this directory")
+            if summarize(root, seeds) < expected_count:
+                from . import run_min_integrated as runner
+                from generate import mc
                 for seed in seeds:
-                    for cfg in CONFIGS:
-                        rec = read(raw(root, seed, cfg))
-                        if cfg != "gt" and rec.get("model") and rec["model"] != args.model:
-                            p.error(f"seed {seed}/{cfg} belongs to a different model in this directory")
-                if summarize(root, seeds) < expected_count:
-                    from . import run_min_integrated as runner
-                    from generate import mc
-                    for seed in seeds:
-                        run_seed(root, seeds, seed, args.model, runner, mc, no_thinking=args.no_thinking)
-        total = summarize(root, seeds)
-        print(f"Valid episodes: {total}/{expected_count}. Summary: {root / 'summary.md'}", flush=True)
-        return 0 if args.summarize_only or total == expected_count else 1
+                    run_seed(root, seeds, seed, args.model, runner, mc, no_thinking=args.no_thinking)
+    total = summarize(root, seeds)
+    print(f"Valid episodes: {total}/{expected_count}. Summary: {root / 'summary.md'}", flush=True)
+    if cell_batch and "gt" in CONFIGS and not args.summarize_only:
+        print(f"Cells kept {kept}, unreachable {unreachable}, of {len(cells)}.", flush=True)
+        return 0 if kept + unreachable == len(cells) else 1
+    return 0 if args.summarize_only or total == expected_count else 1
 
 
 if __name__ == "__main__":

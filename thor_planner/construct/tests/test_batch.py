@@ -83,6 +83,116 @@ def test_only_a_failed_build_is_retried():
     assert not run_batch_eval.is_build_failure({})
 
 
+def _use_configs(names):
+    saved = dict(run_batch_eval.CONFIGS)
+    run_batch_eval.CONFIGS.clear()
+    for name in names:
+        run_batch_eval.CONFIGS[name] = saved[name]
+    return saved
+
+
+def _gt_row(seed, outcome=None, status="complete", message=None):
+    row = {"seed": seed, "config": "gt", "status": status, "outcome": outcome}
+    if message is not None:
+        row["error"] = {"message": message}
+    return row
+
+
+def test_gt_filter_retries_until_gt_succeeds(tmp_path, monkeypatch):
+    saved = _use_configs(("gt", "gated_approach"))
+    calls = []
+
+    def fake_run_seed(root, seeds, seed, model, runner, mc, cell=None, cell_index=None,
+                      attempt=None, no_thinking=False):
+        calls.append(attempt)
+        outcome = "success" if attempt == 1 else "false_stop"
+        run_batch_eval.save(run_batch_eval.raw(root, seed, "gt"), _gt_row(seed, outcome))
+
+    monkeypatch.setattr(run_batch_eval, "run_seed", fake_run_seed)
+    root = tmp_path / "cells"
+    (root / "raw").mkdir(parents=True)
+    try:
+        found = run_batch_eval.run_cell(root, 4, {"room": "kitchen", "level": 2}, "m", None, None, [])
+    finally:
+        run_batch_eval.CONFIGS.clear()
+        run_batch_eval.CONFIGS.update(saved)
+    assert calls == [0, 1]
+    assert found == 4001
+    assert not (root / "unreachable").exists()
+
+
+def test_gt_filter_records_an_unreachable_cell(tmp_path, monkeypatch):
+    saved = _use_configs(("gt", "gated_approach"))
+
+    def fake_run_seed(root, seeds, seed, model, runner, mc, cell=None, cell_index=None,
+                      attempt=None, no_thinking=False):
+        run_batch_eval.save(run_batch_eval.raw(root, seed, "gt"),
+                            _gt_row(seed, status="error", message="task build failed: no_view"))
+
+    monkeypatch.setattr(run_batch_eval, "run_seed", fake_run_seed)
+    root = tmp_path / "cells"
+    (root / "raw").mkdir(parents=True)
+    try:
+        found = run_batch_eval.run_cell(root, 7, {"room": "bathroom", "level": 1}, "m", None, None, [])
+    finally:
+        run_batch_eval.CONFIGS.clear()
+        run_batch_eval.CONFIGS.update(saved)
+    assert found is None
+    record = json.loads((root / "unreachable" / "cell07.json").read_text())
+    assert record["status"] == "unreachable" and record["cell"] == 7 and record["attempts"] == 20
+
+
+def test_without_gt_only_a_failed_build_is_retried(tmp_path, monkeypatch):
+    saved = _use_configs(("gated_approach",))
+    calls = []
+    mode = {"retry_build": True}
+
+    def fake_run_seed(root, seeds, seed, model, runner, mc, cell=None, cell_index=None,
+                      attempt=None, no_thinking=False):
+        calls.append(attempt)
+        if mode["retry_build"] and attempt == 0:
+            run_batch_eval.save(run_batch_eval.raw(root, seed, "gated_approach"),
+                                {"seed": seed, "config": "gated_approach", "status": "error",
+                                 "error": {"message": "task build failed: no_view"}})
+            return
+        if not mode["retry_build"]:
+            run_batch_eval.save(run_batch_eval.raw(root, seed, "gated_approach"),
+                                {"seed": seed, "config": "gated_approach", "status": "error",
+                                 "error": {"message": "other failure"}})
+            return
+        (root / "tasks").mkdir(exist_ok=True)
+        (root / "tasks" / f"seed{seed}.json").write_text("{}\n")
+
+    monkeypatch.setattr(run_batch_eval, "run_seed", fake_run_seed)
+    root = tmp_path / "cells"
+    (root / "raw").mkdir(parents=True)
+    try:
+        built = run_batch_eval.run_cell(root, 1, {"room": "living", "level": 1}, "m", None, None, [])
+        mode["retry_build"] = False
+        calls.clear()
+        stopped = run_batch_eval.run_cell(root, 2, {"room": "living", "level": 1}, "m", None, None, [])
+    finally:
+        run_batch_eval.CONFIGS.clear()
+        run_batch_eval.CONFIGS.update(saved)
+    assert built == 1001
+    assert stopped is None and calls == [0]
+    assert not (root / "unreachable").exists()
+
+
+def test_summary_keeps_gt_successes_from_other_workers(tmp_path):
+    saved = _use_configs(("gt", "gated_approach"))
+    root = tmp_path / "shared"
+    (root / "raw").mkdir(parents=True)
+    (root / "tasks").mkdir()
+    run_batch_eval.save(run_batch_eval.raw(root, 1000, "gt"),
+                        _gt_row(1000, "success"))
+    try:
+        assert run_batch_eval.seeds_for_summary(root, [2000]) == [1000, 2000]
+    finally:
+        run_batch_eval.CONFIGS.clear()
+        run_batch_eval.CONFIGS.update(saved)
+
+
 def test_view_tags_cover_the_requested_frames():
     assert runner.view_tags(1, False, False, False) == ["periodic"]
     assert runner.view_tags(10, True, True, True) == ["periodic", "gate_yes", "accepted", "stop"]
