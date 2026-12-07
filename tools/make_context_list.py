@@ -8,7 +8,12 @@ For each task and method, episode k = 0..N-1:
   tasks whose profile rotates biomes:  biome = rotation_biomes[k % B], seed = seed_base + k // B
                                        (N = 50 gives the paper's 10 biomes x 5 seeds)
   tasks with a fixed biome:            seed = seed_base + k
+  --seed-per-episode: rotating tasks also use seed = seed_base + k (so with --episodes 2:
+                       plains with 10001, forest with 10002)
 Profiles and the rotation list come from configs/context_tasks.json (--profiles).
+
+--jobs K writes K lists <out stem>_01.txt ... (episodes split evenly, in order; sizes differ by
+at most 1) instead of one, for submitting one job per list.
 """
 import argparse
 import json
@@ -25,6 +30,8 @@ def main():
     ap.add_argument("--seed-base", type=int, default=10001)
     ap.add_argument("--profiles", default=str(REPO / "configs/context_tasks.json"))
     ap.add_argument("--task-dir", default=str(REPO / "MP5_agent/agent/tasks/creative"))
+    ap.add_argument("--seed-per-episode", action="store_true")
+    ap.add_argument("--jobs", type=int, default=0)
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     prof = json.loads(Path(a.profiles).read_text())
@@ -47,12 +54,26 @@ def main():
         for m in methods:
             for k in range(a.episodes):
                 if p.get("rotate_biome"):
-                    lines.append(f"{path} {a.seed_base + k // len(biomes)} method={m} biome={biomes[k % len(biomes)]}")
+                    seed = a.seed_base + (k if a.seed_per_episode else k // len(biomes))
+                    lines.append(f"{path} {seed} method={m} biome={biomes[k % len(biomes)]}")
                 else:
                     lines.append(f"{path} {a.seed_base + k} method={m}")
-    Path(a.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(a.out).write_text("\n".join(lines) + "\n")
-    print(f"wrote {a.out}: {sum(not l.startswith('#') for l in lines)} episodes")
+    out = Path(a.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if a.jobs <= 0:
+        out.write_text("\n".join(lines) + "\n")
+        print(f"wrote {out}: {sum(not l.startswith('#') for l in lines)} episodes")
+        return
+    head = [l for l in lines if l.startswith("#")]
+    eps = [l for l in lines if not l.startswith("#")]
+    q, r = divmod(len(eps), a.jobs)
+    i = 0
+    for j in range(a.jobs):
+        n = q + (1 if j < r else 0)
+        f = out.with_name(f"{out.stem}_{j + 1:02d}{out.suffix or '.txt'}")
+        f.write_text("\n".join(head + [f"# part {j + 1} of {a.jobs}"] + eps[i:i + n]) + "\n")
+        print(f"wrote {f}: {n} episodes")
+        i += n
 
 
 if __name__ == "__main__":

@@ -1,9 +1,10 @@
 {
  "_comment": "Table 3 context tasks: MineDojo settings per task (read by tools/episode_config.py) and conditions for automatic pre-judging (tools/context_checks.py). env keys are config.env keys read by MP5_agent/agent/run_agent.py. Day = /time set 6000 with time frozen; night = start_at_night (time 18000) with time frozen. Tasks with rotate_biome take biome=<name> per episode from the task list.",
  "env_defaults": {
-  "setup_commands": ["/difficulty peaceful"]
+  "setup_commands": ["/difficulty peaceful"],
+  "record_env_ready": true
  },
- "env_defaults_note": "Every context task runs on peaceful difficulty (no hostile mobs; fall, drowning, suffocation and lava damage remain). The paper used creative mode, where the player takes no damage; /gamemode creative was tested (tools/game_mode_probe.py, 2026-12-07) and the agent's jump-then-sleep rhythm (move_one_block) double-taps jump and starts flying, so it is not used. Deviation: peaceful also removes hostile mobs from night scenes, which creative mode would show.",
+ "env_defaults_note": "Every context task runs on peaceful difficulty (no hostile mobs; fall, drowning, suffocation and lava damage remain). Deviation: the paper (Appendix C) runs these tasks in survival mode with hostile mobs; the group chose peaceful on 2026-12-07 after the pilot's 8 deaths, all in night tasks. /gamemode creative was also tested (tools/game_mode_probe.py) and is unusable: the agent's jump-then-sleep rhythm (move_one_block) double-taps jump and starts flying. record_env_ready: run_agent emits an env_ready event (start state + a 360-degree lidar sweep) checked by tools/check_context_env.py.",
  "rotation_biomes": [
   "plains",
   "forest",
