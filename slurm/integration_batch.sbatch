@@ -4,13 +4,13 @@
 #SBATCH --gres=gpu:1
 #SBATCH --mem=80G
 #SBATCH --cpus-per-task=8
-#SBATCH --time=03:00:00
+#SBATCH --time=06:00:00
 #SBATCH --output=/scratch/wz2999/logs/%x_%j.out
 #SBATCH --error=/scratch/wz2999/logs/%x_%j.err
 
 # Several episodes against one real MineLLM (A100), OpenRouter (configs/openrouter.yaml),
-# max_steps 12000, one fresh MineDojo per episode, 6000 s per episode, 10 min kept for
-# summary and shutdown. Episodes come from TASK_LIST, one "<task.json> <seed>" per line.
+# max_steps 12000, one fresh MineDojo per episode, 3000 s (active) or 4500 s (caption) per
+# episode, 10 min kept for summary and shutdown. Episodes come from TASK_LIST, one "<task.json> <seed>" per line.
 # Summary: /scratch/wz2999/integration_test/summary_<jobid>.md (+ results.csv in the run dir)
 #
 # Submit from a host shell where OPENAI_API_KEY (OpenRouter key) is exported; the default

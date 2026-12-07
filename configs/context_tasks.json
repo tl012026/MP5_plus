@@ -1,5 +1,9 @@
 {
  "_comment": "Table 3 context tasks: MineDojo settings per task (read by tools/episode_config.py) and conditions for automatic pre-judging (tools/context_checks.py). env keys are config.env keys read by MP5_agent/agent/run_agent.py. Day = /time set 6000 with time frozen; night = start_at_night (time 18000) with time frozen. Tasks with rotate_biome take biome=<name> per episode from the task list.",
+ "env_defaults": {
+  "setup_commands": ["/difficulty peaceful"]
+ },
+ "env_defaults_note": "Every context task runs on peaceful difficulty (no hostile mobs; fall, drowning, suffocation and lava damage remain). The paper used creative mode, where the player takes no damage; /gamemode creative was tested (tools/game_mode_probe.py, 2026-12-07) and the agent's jump-then-sleep rhythm (move_one_block) double-taps jump and starts flying, so it is not used. Deviation: peaceful also removes hostile mobs from night scenes, which creative mode would show.",
  "rotation_biomes": [
   "plains",
   "forest",

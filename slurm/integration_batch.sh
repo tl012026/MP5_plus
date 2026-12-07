@@ -23,12 +23,23 @@
 #   MINELLM_MODE      real | fake                       (set by the wrapper)
 #   TASK_LIST         required
 #   MAX_STEPS         eval.max_steps for every episode   (set by the wrapper)
-#   EPISODE_TIMEOUT   seconds per episode, default 6000
+#   EPISODE_TIMEOUT   seconds per episode for every method (overrides the two below)
+#   EPISODE_TIMEOUT_ACTIVE / EPISODE_TIMEOUT_CAPTION   per-method defaults, 3000 / 4500 s:
+#                     12000 steps at the pilot speeds (A 4.9, G 3.0 steps/s) plus margin
 #   END_RESERVE       seconds kept free before the job time limit for summary and
 #                     shutdown, default 600
 #   MIN_EPISODE_TIME  do not start an episode with less time than this left, default 300
 #   ANSWER_METHOD     default perception method for lines without method=, default active
 #   CONTEXT_PROFILES  per-task context settings, default configs/context_tasks.json
+#   CHECK_DELTA       1 (default) = with real MineLLM, refuse to start unless the delta matches
+#                     the methods in TASK_LIST (models.lock.json): active-only lists need the
+#                     QA checkpoint (minellm_delta), caption-only lists the caption checkpoint
+#                     (minellm_caption_delta, set MINELLM_DELTA); mixed lists are refused.
+#                     0 = skip, for deliberate cross-checks such as caption with the QA delta.
+#   GRADLE_SRC        shared Gradle home copied once per job to a private one, default
+#                     /scratch/wz2999/.gradle (jobs sharing one home time out on its file locks)
+#   JOB_GRADLE_HOME   where the private copy goes, default node-local /tmp/mp5_gradle_<job>
+#                     ($RUN_DIR/gradle_home if /tmp has less than 2 GB free)
 #   CAPTION_PREFLIGHT 1 = run tools/caption_preflight.py once MineLLM is ready (default 0)
 #   PREFLIGHT_IMAGES  images for it, default /scratch/wz2999/minellm_test/images
 #   MP5_ROOT, SIF, ENV_FILE, BASE_CONFIG, RESULTS_ROOT     as in integration_episode.sh
@@ -42,7 +53,12 @@ ENV_FILE=${ENV_FILE:-/scratch/wz2999/mp5_env.sh}
 BASE_CONFIG=${BASE_CONFIG:-$MP5_ROOT/configs/openrouter.yaml}
 TASK_LIST=${TASK_LIST:-}
 MAX_STEPS=${MAX_STEPS:-12000}
-EPISODE_TIMEOUT=${EPISODE_TIMEOUT:-6000}
+EPISODE_TIMEOUT=${EPISODE_TIMEOUT:-}
+EPISODE_TIMEOUT_ACTIVE=${EPISODE_TIMEOUT_ACTIVE:-3000}
+EPISODE_TIMEOUT_CAPTION=${EPISODE_TIMEOUT_CAPTION:-4500}
+CHECK_DELTA=${CHECK_DELTA:-1}
+GRADLE_SRC=${GRADLE_SRC:-/scratch/wz2999/.gradle}
+JOB_GRADLE_HOME=${JOB_GRADLE_HOME:-}
 ANSWER_METHOD=${ANSWER_METHOD:-active}
 CONTEXT_PROFILES=${CONTEXT_PROFILES:-$MP5_ROOT/configs/context_tasks.json}
 CAPTION_PREFLIGHT=${CAPTION_PREFLIGHT:-0}
@@ -86,16 +102,18 @@ game_pids() { pgrep -u "$(id -u)" -f 'java|Xvfb|launchClient' 2>/dev/null | sort
 # SIGTERM / SIGKILL what is left, so the next episode starts on a clean node.
 # $1 = file with the game_pids snapshot taken before the episode. Prints a short note.
 reap_episode() {
-    local before=$1 new i
+    local before=$1 new i t0 what left
+    t0=$(date +%s)
     for i in $(seq 1 12); do
         new=$(comm -13 "$before" <(game_pids))
-        [ -z "$new" ] && { echo "clean"; return; }
+        [ -z "$new" ] && { echo "clean after $(( $(date +%s) - t0 )) s"; return; }
         sleep 5
     done
+    what=$(for p in $new; do ps -o args= -p "$p" 2>/dev/null | grep -o 'GradleDaemon\|Xvfb\|launchClient\|java' | head -1; done | sort | uniq -c | awk '{printf "%s%s x%s", s, $2, $1; s=", "}')
     kill -TERM $new 2>/dev/null; sleep 5
-    new=$(comm -13 "$before" <(game_pids))
-    [ -n "$new" ] && kill -KILL $new 2>/dev/null
-    echo "killed leftover game processes: $(echo $new | wc -w) still alive after 60 s"
+    left=$(comm -13 "$before" <(game_pids))
+    [ -n "$left" ] && kill -KILL $left 2>/dev/null
+    echo "$(echo $new | wc -w) still running after 60 s ($what): sent TERM$([ -n "$left" ] && echo ", then KILL to $(echo $left | wc -w)")"
 }
 
 # Epoch second at which Slurm ends this job. Outside Slurm: now + LOCAL_TIME_LIMIT (default 1 h).
@@ -135,6 +153,9 @@ finish() {
     else
         say "- MineLLM was not running."
     fi
+    if [ "${GRADLE_COPY_OWNED:-0}" = 1 ] && [ -d "${JOB_GRADLE_HOME:-}" ]; then
+        rm -rf "$JOB_GRADLE_HOME" && say "- Removed the private Gradle home \`$JOB_GRADLE_HOME\`."
+    fi
     say ""
     python3 -I "$MP5_ROOT/tools/integration_batch_summary.py" "$RUN_DIR" --profiles "$CONTEXT_PROFILES" >> "$SUMMARY" 2>&1 \
         || say "**WARNING: tools/integration_batch_summary.py failed; see results above and $MANIFEST.**"
@@ -167,7 +188,7 @@ cat > "$SUMMARY" <<EOF
 - Started: $(date '+%F %T %Z'), node $(node_name), partition ${SLURM_JOB_PARTITION:-n/a}
 - Job time limit ends: $(date -d "@$DEADLINE" '+%F %T %Z'); reserve ${END_RESERVE}s for summary/shutdown
 - Repo: \`$MP5_ROOT\` at $(git -C "$MP5_ROOT" rev-parse --short HEAD 2>/dev/null) on $(git -C "$MP5_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null)$( [ -n "$(git -C "$MP5_ROOT" status --porcelain --untracked-files=no 2>/dev/null)" ] && echo " (tracked files modified)")
-- max_steps ${MAX_STEPS}, per-episode timeout ${EPISODE_TIMEOUT}s, default answer_method ${ANSWER_METHOD}
+- max_steps ${MAX_STEPS}, per-episode timeout $( [ -n "$EPISODE_TIMEOUT" ] && echo "${EPISODE_TIMEOUT}s" || echo "active ${EPISODE_TIMEOUT_ACTIVE}s / caption ${EPISODE_TIMEOUT_CAPTION}s"), default answer_method ${ANSWER_METHOD}
 - Context profiles: \`${CONTEXT_PROFILES}\`$( [ -r "$CONTEXT_PROFILES" ] && echo " (sha256 $(sha256sum "$CONTEXT_PROFILES" | cut -c1-12))")
 EOF
 
@@ -234,6 +255,37 @@ while IFS= read -r raw || [ -n "$raw" ]; do
 done < "$TASK_LIST"
 if [ "$bad" -ne 0 ]; then TASKS=(); fail "TASK_LIST has invalid lines (see above); nothing was run."; fi
 [ "${#TASKS[@]}" -gt 0 ] || fail "TASK_LIST has no episodes."
+
+# Which MineLLM delta goes with which method (A = QA checkpoint, G = caption checkpoint).
+if [ "$MINELLM_MODE" = real ]; then
+    deltacheck=$(python3 -I - "$MP5_ROOT/models.lock.json" "${MINELLM_DELTA:-}" "${METHODS[@]}" <<'PY' 2>&1
+import hashlib, json, sys
+lock, delta, methods = sys.argv[1], sys.argv[2], set(sys.argv[3:])
+w = json.load(open(lock))["weights"]
+want = {"active": "minellm_delta", "caption": "minellm_caption_delta"}
+path = delta or w["minellm_delta"]["real_path"] + "pytorch_model.pt"
+h = hashlib.sha256()
+with open(path, "rb") as f:
+    for b in iter(lambda: f.read(1 << 22), b""):
+        h.update(b)
+got = h.hexdigest()
+name = next((k for k in want.values() if w[k]["files"]["pytorch_model.pt"]["sha256"] == got), "unknown")
+msg = "delta %s = %s (sha256 %s); methods %s" % (path, name, got[:12], ",".join(sorted(methods)))
+if len(methods) > 1:
+    print("FAIL mixed methods in one job; submit active and caption lists as separate jobs. " + msg)
+elif name != want[methods.pop()]:
+    print("FAIL wrong delta for this method (active needs minellm_delta, caption needs minellm_caption_delta via MINELLM_DELTA). " + msg)
+else:
+    print("OK " + msg)
+PY
+)
+    say "- MineLLM delta check: $deltacheck"
+    case "$deltacheck" in
+        OK*) ;;
+        *) if [ "$CHECK_DELTA" = 1 ]; then TASKS=(); fail "delta check failed (CHECK_DELTA=0 skips it): $deltacheck"; fi
+           say "  - CHECK_DELTA=0: continuing anyway." ;;
+    esac
+fi
 
 say ""; say "## Episodes planned (${#TASKS[@]}) from \`$TASK_LIST\`"; say ""
 say "| # | task | source | seed | method | context settings | sha256 (first 12) |"; say "|---|---|---|---|---|---|---|"
@@ -321,6 +373,25 @@ for _ in $(seq 1 15); do
 done
 say "- Host MemAvailable: ${MEM_BEFORE} GB before MineLLM, $(mem_avail_gb) GB before the first episode (settled: $([ $settled = 1 ] && echo yes || echo 'no, 5 min limit'))"
 
+# ------------------------------------------------------------------ private Gradle home
+# Every episode runs ./gradlew runClient; jobs sharing one GRADLE_USER_HOME time out on its
+# file-hash lock (60690). Copy the shared home once (tar stream, ~30 s; the daemon registry
+# is left out) and point every episode of this job at the copy.
+if [ -z "$JOB_GRADLE_HOME" ]; then
+    tmp_free=$(df -Pk /tmp 2>/dev/null | awk 'NR==2 {print int($4/1048576)}')
+    if [ "${tmp_free:-0}" -ge 2 ]; then JOB_GRADLE_HOME=/tmp/mp5_gradle_$JOB; else JOB_GRADLE_HOME=$RUN_DIR/gradle_home; fi
+    GRADLE_COPY_OWNED=1
+fi
+t0=$(date +%s)
+# org.gradle.daemon=false: without it every episode leaves a Gradle daemon behind (MineDojo
+# runs ./gradlew runClient), and reap_episode waits 60 s for it and then kills it.
+if mkdir -p "$JOB_GRADLE_HOME" && tar -C "$GRADLE_SRC" -cf - --exclude=./daemon . | tar -C "$JOB_GRADLE_HOME" -xf - \
+   && printf 'org.gradle.daemon=false\n' >> "$JOB_GRADLE_HOME/gradle.properties"; then
+    say "- Gradle home: private copy of \`$GRADLE_SRC\` in \`$JOB_GRADLE_HOME\` ($(du -sh "$JOB_GRADLE_HOME" | cut -f1), $(( $(date +%s) - t0 )) s)"
+else
+    fail "could not copy the Gradle home $GRADLE_SRC to $JOB_GRADLE_HOME"
+fi
+
 # ------------------------------------------------------------------ episodes
 say ""; say "## Episode log"; say ""
 for i in "${!TASKS[@]}"; do
@@ -341,7 +412,9 @@ for i in "${!TASKS[@]}"; do
         say "- $((i + 1)). $name seed $seed: **skipped** (${remaining}s left before the ${END_RESERVE}s reserve)"
         NEXT=$((i + 1)); continue
     fi
-    ep_timeout=$EPISODE_TIMEOUT
+    if [ -n "$EPISODE_TIMEOUT" ]; then ep_timeout=$EPISODE_TIMEOUT
+    elif [ "$method" = caption ]; then ep_timeout=$EPISODE_TIMEOUT_CAPTION
+    else ep_timeout=$EPISODE_TIMEOUT_ACTIVE; fi
     [ "$remaining" -lt "$ep_timeout" ] && ep_timeout=$remaining
     log "episode $((i + 1))/${#TASKS[@]}: $name seed $seed (timeout ${ep_timeout}s)"
     game_pids > "$RUN_DIR/.game_pids_before"
@@ -353,10 +426,11 @@ for i in "${!TASKS[@]}"; do
       singularity exec --bind /scratch "$SIF" bash -c '
         source "$1" || exit 90
         export MP5="$2" PYTHONPATH="$2" ANONYMIZED_TELEMETRY=False
+        [ -n "$9" ] && export GRADLE_USER_HOME="$9"
         cd "$2/MP5_agent/agent" || exit 91
         exec xvfb-run -a python run_agent.py --config "$3" --task "$4" --seed "$5" --out_dir "$6" \
           --mllm_url "$7" --answer_model mllm --answer_method "$8"
-      ' _ "$ENV_FILE" "$MP5_ROOT" "$cfg" "$task" "$seed" "$out_dir" "$MINELLM_URL" "$method" \
+      ' _ "$ENV_FILE" "$MP5_ROOT" "$cfg" "$task" "$seed" "$out_dir" "$MINELLM_URL" "$method" "$JOB_GRADLE_HOME" \
       > "$stdout_log" 2>&1 < /dev/null &
     EP_PID=$!
     wait "$EP_PID"; rc=$?

@@ -28,7 +28,34 @@ REPORT = HERE / "subgoal_report.py"
 LLM_KEYS = ("planner_call", "perception_call", "patroller", "action", "subgoal")
 FIELDS = ["task", "task_source", "method", "biome", "seed", "status", "success", "outcome", "steps",
           "elapsed_s", "wall_s", "agent_rc", *LLM_KEYS, "failure_category",
-          "auto", "auto_checks", "step_at_find", "success_frame", "events"]
+          "auto", "auto_checks", "step_at_find", "success_frame", "death_info", "events"]
+
+
+def death_info(end):
+    """One line from episode_end.death (MP5_agent env_wrapper damage records): the last hits
+    before death with the evidence for their cause (fall height, hostile mobs in view, oxygen,
+    blocks at head and feet, light level)."""
+    d = (end or {}).get("death")
+    if not d:
+        return ""
+    parts = []
+    for r in d.get("last_damage") or []:
+        ev = []
+        if (r.get("fall_m") or 0) >= 3:
+            ev.append("fall %.0fm" % r["fall_m"])
+        if r.get("hostile_in_view"):
+            ev.append("mobs " + ",".join("%s@%s" % kv for kv in r["hostile_in_view"].items()))
+        if r.get("oxygen") is not None and r["oxygen"] < 300:
+            ev.append("oxygen %s" % r["oxygen"])
+        if r.get("head_block") not in (None, "air"):
+            ev.append("head in %s" % r["head_block"])
+        if r.get("feet_block") in ("lava", "flowing_lava", "fire", "water", "flowing_water"):
+            ev.append("feet in %s" % r["feet_block"])
+        if r.get("damage_source"):
+            ev.append("src %s" % r["damage_source"])
+        ev.append("light %s" % r.get("light_level"))
+        parts.append("s%s -%.1f (%s)" % (r.get("step"), (r.get("life_before") or 0) - (r.get("life_after") or 0), ", ".join(ev)))
+    return "; ".join(parts) or "no damage records"
 
 
 def is_creative(path):
@@ -67,6 +94,7 @@ def main():
                     **{k: counts.get(k, "") for k in LLM_KEYS},
                     "failure_category": "" if end is None else end.get("failure_category"),
                     "auto": "", "auto_checks": "", "step_at_find": "", "success_frame": "",
+                    "death_info": death_info(end),
                     "events": events_path,
                 }
                 if is_creative(m.get("task_path", "")) and ev:
@@ -117,6 +145,11 @@ def main():
         print(f"| {r['task']} | {r['method']} | {r['biome']} | {r['seed']} | {r['status']} | {r['outcome']} "
               f"| {r['steps']} | {r['wall_s']} | {r['planner_call']} | {r['perception_call']} | {r['patroller']} "
               f"| {r['failure_category']} | {r['auto']} | {r['auto_checks']} | {r['step_at_find']} |")
+    deaths = [r for r in rows if r["outcome"] == "death"]
+    if deaths:
+        print("\n### Deaths (last hits: life lost and evidence; the game does not report the attacker)\n")
+        for r in deaths:
+            print(f"- {r['task']} seed {r['seed']}, step {r['steps']}: {r['death_info'] or 'not recorded (run predates damage logging)'}")
     if sub_text:
         print("\n## Per-subgoal breakdown (`tools/subgoal_report.py`)\n")
         print(f"Full traces with `--detail`: `{sub_dir}/`\n")
