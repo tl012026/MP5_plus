@@ -193,3 +193,49 @@ def test_summary_reads_task_ids_and_the_requested_window(tmp_path):
     assert "Stop rule: 2 accepts inside 10 frames." in text
     assert "Episodes 1." in text
     assert "| object | 1 | 0 |" in text
+
+def test_compare_runs_table_and_mcnemar(tmp_path):
+    from compare_runs import load_jsonl, load_results, load_traces, report
+    c_path = tmp_path / "c.jsonl"
+    c_path.write_text("\n".join([
+        json.dumps({"id": "a", "outcome": "success", "calls": 10, "total_tokens": 100}),
+        json.dumps({"id": "b", "outcome": "false_stop", "calls": 30, "total_tokens": 300}),
+    ]) + "\n")
+    gated = tmp_path / "gated" / "results"
+    v3 = tmp_path / "v3" / "results"
+    gated.mkdir(parents=True)
+    v3.mkdir(parents=True)
+    (gated / "a_gated.json").write_text(json.dumps({"id": "a", "outcome": "no_stop", "calls": 4, "total_tokens": 40}))
+    (gated / "b_gated.json").write_text(json.dumps({"id": "b", "outcome": "no_stop", "calls": 6, "total_tokens": 60}))
+    (gated / "c_gated.json").write_text(json.dumps({"id": "c", "outcome": "success", "calls": 8, "total_tokens": 80}))
+    final = {"2d": 1, "3d": 2, "mixed": 0, "empty": 1, "parse_fail": 0}
+    attempts = {"2d": 1, "3d": 4, "mixed": 0, "empty": 1, "parse_fail": 0}
+    for episode_id, outcome in (("a", "success"), ("b", "success"), ("c", "success")):
+        (v3 / (episode_id + "_c2.json")).write_text(json.dumps({
+            "id": episode_id, "outcome": outcome, "calls": 12, "total_tokens": 120,
+            "localize_final_counts": final, "localize_attempt_counts": attempts,
+            "localize_reasks": 2, "localize_boxes": 1, "localize_empty": 1,
+            "localize_parse_fail": 0, "fallback_frames": 1, "localize_valid": 2,
+            "localize_calls": 4, "localize_invalid": 2,
+            "stage_calls": {"gate": 3, "localize": 6}, "stage_tokens": {"gate": 30, "localize": 60},
+        }))
+    trace = tmp_path / "v3" / "trace"
+    trace.mkdir()
+    (trace / "a_c2.jsonl").write_text(json.dumps({
+        "localize_status": "boxes", "label": "correct_accept", "positive": True, "fallback": False,
+    }) + "\n" + json.dumps({
+        "localize_status": "invalid_after_retry", "label": "wrong_accept", "positive": False, "fallback": True,
+    }) + "\n")
+    text = report(
+        {"C": load_jsonl([c_path]), "gated": load_results(tmp_path / "gated"), "v3": load_results(tmp_path / "v3")},
+        {"v3": load_traces(tmp_path / "v3")},
+    )
+    assert text.splitlines()[0] == "task\tC\tgated\tv3"
+    assert "a\tsuccess\tno_stop\tsuccess" in text
+    assert "b\tfalse_stop\tno_stop\tsuccess" in text
+    assert "c\t-\tsuccess\tsuccess" in text
+    assert "McNemar gated vs v3, success vs not. Paired 3. Gated only 0. v3 only 2. n 2. p 0.500000 (2/4)." in text
+    assert "Final: 2d 3. 3d 6. mixed 0. empty 3. parse_fail 0." in text
+    assert "v3 box path: frames 1. positive 1. correct accept 1. wrong accept 0. correct reject 0. wrong reject 0. correct 1/1." in text
+    assert "v3 fallback: frames 1. positive 0. correct accept 0. wrong accept 1. correct reject 0. wrong reject 0. correct 0/1." in text
+    assert "Mean calls per task: C 20.0, gated 6.0, v3 12.0" in text

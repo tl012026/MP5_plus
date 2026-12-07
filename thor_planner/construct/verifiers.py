@@ -619,6 +619,41 @@ def image_box_prompt(category):
     )
 
 
+def c2_localize_prompt(category):
+    """2D grounding request. The category word is the only substitution."""
+    return (
+        "Locate every " + category + " in this image and output the bbox coordinates in JSON format. "
+        + "Use 2D image boxes only: each bbox_2d is exactly four numbers [x1, y1, x2, y2], 0-1000 normalized. "
+        + 'Example reply for a different image: [{"bbox_2d": [412, 380, 530, 560], "label": "mug"}]. '
+        + "If there is none, reply []."
+    )
+
+
+LOCALIZE_REASK = (
+    "Your reply contains boxes that are not 2D image boxes. "
+    "Reply again with 2D boxes only: each bbox_2d is exactly four numbers "
+    "[x1, y1, x2, y2], 0-1000 normalized, x1 < x2, y1 < y2."
+)
+
+
+def _ordered_2d(raw, limit=3):
+    """Class, whether every box is a valid 2D image box, those boxes, and any 9-number boxes."""
+    from localize_recall import classify_reply
+    label, vectors = classify_reply(raw)
+    nines = [box for box in vectors if len(box) == 9]
+    if label == "empty":
+        return label, True, [], nines
+    if label != "2d":
+        return label, False, [], nines
+    ordered = []
+    for box in vectors:
+        if not (box[0] < box[2] and box[1] < box[3]):
+            return label, False, [], nines
+        ordered.append(box)
+    ordered.sort(key=lambda box: (box[2] - box[0]) * (box[3] - box[1]), reverse=True)
+    return label, True, ordered[:limit], nines
+
+
 def verify_c2(episode, frame, http=None, client=None, model=None, extra_body=None, step=None):
     """Gate, then localize. Boxed C Q&A, or the frozen full-frame Q&A when localize finds nothing."""
     category = type_word(episode["type"])
@@ -640,35 +675,51 @@ def verify_c2(episode, frame, http=None, client=None, model=None, extra_body=Non
             calls, gate, gate_passed=False, localized=False, raw=gate["raw"], parse_fail=gate["parse_fail"],
         )
         return {"accept": False, "log": log, "estimated_distance": None, "qa_trace": []}
-    localize_text = localize_prompt(category)
-    localize = _timed(_caller(http, client, model, "localize", extra_body), [
-        {"role": "user", "content": [
-            {"type": "image_path", "path": str(frame)}, {"type": "text", "text": localize_text},
-        ]},
-    ], "localize")
-    calls.append(localize)
-    if localize.get("error"):
-        log = _c2_shell(
-            calls, gate, gate_passed=True, localized=True, raw=localize["raw"],
-            frame_error=localize["error"], localize_raw=localize["raw"],
-        )
-        return {"accept": False, "log": log, "estimated_distance": None, "qa_trace": []}
-    parsed_boxes = parse_boxes(localize["raw"])
-    if parsed_boxes is None:
-        localize_status = "parse_fail"
-        localize["parsed"] = None
-        localize["parse_fail"] = True
-        boxes = []
-    elif not parsed_boxes:
-        localize_status = "empty"
-        localize["parsed"] = "empty"
-        localize["parse_fail"] = False
-        boxes = []
-    else:
+    localize_text = c2_localize_prompt(category)
+    messages = [{"role": "user", "content": [
+        {"type": "image_path", "path": str(frame)}, {"type": "text", "text": localize_text},
+    ]}]
+    attempts = []
+    three_d = []
+    localize = None
+    valid = False
+    boxes = []
+    for turn in range(3):
+        localize = _timed(_caller(http, client, model, "localize", extra_body), messages, "localize")
+        calls.append(localize)
+        if localize.get("error"):
+            log = _c2_shell(
+                calls, gate, gate_passed=True, localized=True, raw=localize["raw"],
+                frame_error=localize["error"], localize_raw=localize["raw"],
+                localize_attempts=attempts, localize_reasks=max(0, len(calls) - 2),
+                localize_3d=three_d,
+            )
+            return {"accept": False, "log": log, "estimated_distance": None, "qa_trace": []}
+        label, valid, boxes, nines = _ordered_2d(localize["raw"])
+        attempts.append(label)
+        if nines:
+            three_d.append({"raw": localize["raw"], "boxes": nines})
+        localize["parsed"] = label
+        localize["parse_fail"] = label == "parse_fail"
+        if valid or turn == 2:
+            break
+        messages = messages + [
+            {"role": "assistant", "content": localize["raw"]},
+            {"role": "user", "content": LOCALIZE_REASK},
+        ]
+    reasks = len(attempts) - 1
+    final = attempts[-1]
+    if valid and boxes:
         localize_status = "boxes"
-        localize["parsed"] = "boxes"
-        localize["parse_fail"] = False
-        boxes = parsed_boxes
+    elif valid:
+        localize_status = "empty"
+    else:
+        localize_status = "invalid_after_retry"
+    localize_fields = dict(
+        localize_status=localize_status, localize_raw=localize["raw"],
+        localize_attempts=attempts, localize_reasks=reasks, localize_final=final,
+        localize_3d=three_d, invalid_after_retry=localize_status == "invalid_after_retry",
+    )
     if localize_status != "boxes":
         result = verify_active(
             episode, frame, http=http, client=client, model=model, extra_body=extra_body, step=step,
@@ -680,8 +731,7 @@ def verify_c2(episode, frame, http=None, client=None, model=None, extra_body=Non
             calls, gate, gate_passed=True, localized=True, raw=result["log"].get("raw") or "",
             parse_fail=result["log"].get("parse_fail", False),
             decision="stop" if accept else "continue",
-            localize_status=localize_status, localize_raw=localize["raw"],
-            no_box=localize_status == "empty", fallback=True,
+            no_box=localize_status == "empty", fallback=True, **localize_fields,
         )
         if error:
             log["frame_error"] = error
@@ -726,7 +776,7 @@ def verify_c2(episode, frame, http=None, client=None, model=None, extra_body=Non
         calls, gate, gate_passed=True, localized=True, raw=raw, parse_fail=parse_fail,
         decision="stop" if accept else "continue",
         boxes=boxes, box_results=box_results, accepted_box=accepted_box,
-        boxes_judged=len(box_results), localize_status="boxes", localize_raw=localize["raw"],
+        boxes_judged=len(box_results), **localize_fields,
     )
     if error:
         log["frame_error"] = error

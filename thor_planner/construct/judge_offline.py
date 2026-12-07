@@ -97,6 +97,14 @@ def classify_frame(accepted, item, log):
         row["localize_raw"] = log.get("localize_raw")
     if "localize_status" in log:
         row["localize_status"] = log.get("localize_status")
+    if "localize_attempts" in log:
+        row["localize_attempts"] = list(log.get("localize_attempts") or [])
+        row["localize_reasks"] = log.get("localize_reasks") or 0
+        row["localize_final"] = log.get("localize_final")
+    if log.get("localize_3d"):
+        row["localize_3d"] = log.get("localize_3d")
+    if log.get("invalid_after_retry"):
+        row["invalid_after_retry"] = True
     if "fallback" in log:
         row["fallback"] = bool(log.get("fallback"))
     if log.get("frame_error"):
@@ -188,6 +196,13 @@ def judge_episode(episode, verifier, root, client, model, trace_path,
     localize_boxes = localize_empty = localize_parse_fail = 0
     fallback_frames = 0
     saw_localize = False
+    final_counts = Counter()
+    attempt_counts = Counter()
+    localize_reasks = 0
+    localize_invalid = 0
+    localize_valid = 0
+    localize_calls = 0
+    classes = ("2d", "3d", "mixed", "empty", "parse_fail")
     for item, log in zip(episode.get("steps") or [], scored.get("log") or []):
         accepted = log.get("decision") == "stop"
         frames.append(classify_frame(accepted, item, log))
@@ -196,7 +211,7 @@ def judge_episode(episode, verifier, root, client, model, trace_path,
             if log.get("final_status") == 2:
                 final_status_2 += 1
         status = log.get("localize_status")
-        if status in ("boxes", "empty", "parse_fail") or "localize_raw" in log:
+        if status in ("boxes", "empty", "parse_fail", "invalid_after_retry") or "localize_raw" in log:
             saw_localize = True
         if status == "boxes":
             saw_boxes = True
@@ -208,8 +223,18 @@ def judge_episode(episode, verifier, root, client, model, trace_path,
             localize_empty += 1
             box_frames[0] += 1
             no_box_frames += 1
-        elif status == "parse_fail":
+        elif status == "parse_fail" or log.get("localize_final") == "parse_fail":
             localize_parse_fail += 1
+        if log.get("localize_final"):
+            final_counts[log["localize_final"]] += 1
+            localize_calls += 1
+            if status in ("boxes", "empty"):
+                localize_valid += 1
+        for name in log.get("localize_attempts") or []:
+            attempt_counts[name] += 1
+        localize_reasks += log.get("localize_reasks") or 0
+        if log.get("invalid_after_retry"):
+            localize_invalid += 1
         if log.get("fallback"):
             fallback_frames += 1
         for call in log.get("calls") or []:
@@ -250,6 +275,12 @@ def judge_episode(episode, verifier, root, client, model, trace_path,
         row["localize_empty"] = localize_empty
         row["localize_parse_fail"] = localize_parse_fail
         row["fallback_frames"] = fallback_frames
+        row["localize_final_counts"] = {name: final_counts[name] for name in classes}
+        row["localize_attempt_counts"] = {name: attempt_counts[name] for name in classes}
+        row["localize_reasks"] = localize_reasks
+        row["localize_invalid"] = localize_invalid
+        row["localize_valid"] = localize_valid
+        row["localize_calls"] = localize_calls
     return row
 
 
@@ -337,6 +368,25 @@ def write_summary(root, configs, confirm_k=2, confirm_window=4):
                 f"Fallback frames: {fallback}.",
                 "",
             ]
+        if any("localize_final_counts" in row for row in group):
+            finals = Counter()
+            attempts = Counter()
+            reasks = valid = calls_n = invalid = 0
+            for row in group:
+                finals.update(row.get("localize_final_counts") or {})
+                attempts.update(row.get("localize_attempt_counts") or {})
+                reasks += row.get("localize_reasks") or 0
+                valid += row.get("localize_valid") or 0
+                calls_n += row.get("localize_calls") or 0
+                invalid += row.get("localize_invalid") or 0
+            names = ("2d", "3d", "mixed", "empty", "parse_fail")
+            lines += [
+                "Localize final: " + ". ".join(name + " " + str(finals[name]) for name in names) + ".",
+                "Localize attempts: " + ". ".join(name + " " + str(attempts[name]) for name in names) + ".",
+                "Re-asks: " + str(reasks) + ". Valid 2D or empty: " + str(valid) + " of " + str(calls_n)
+                + ". Invalid after retry: " + str(invalid) + ".",
+                "",
+            ]
     text = "\n".join(lines)
     path = Path(root) / "summary.md"
     lock_path = Path(root) / ".summary.lock"
@@ -352,8 +402,13 @@ def localize_stop(tasks_finished, parse_fail, replies):
     return tasks_finished >= 3 and replies > 0 and parse_fail * 5 > replies
 
 
+def localize_valid_stop(tasks_finished, valid, calls):
+    """True once three tasks are done and fewer than half the localize calls are valid 2D or empty."""
+    return tasks_finished >= 3 and calls > 0 and valid * 2 < calls
+
+
 class LocalizeGuard:
-    """Stop the job after the first three tasks if localization usually fails to parse."""
+    """Stop the job after the first three tasks if localization is not usually valid."""
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -361,6 +416,8 @@ class LocalizeGuard:
         self.boxes = 0
         self.empty = 0
         self.parse_fail = 0
+        self.valid = 0
+        self.calls = 0
         self.stop = False
         self.message = ""
 
@@ -370,8 +427,19 @@ class LocalizeGuard:
             self.boxes += row.get("localize_boxes") or 0
             self.empty += row.get("localize_empty") or 0
             self.parse_fail += row.get("localize_parse_fail") or 0
+            self.valid += row.get("localize_valid") or 0
+            self.calls += row.get("localize_calls") or 0
             replies = self.boxes + self.empty + self.parse_fail
-            if not self.stop and localize_stop(self.finished, self.parse_fail, replies):
+            if not self.stop and localize_valid_stop(self.finished, self.valid, self.calls):
+                self.stop = True
+                pct = 100.0 * self.valid / self.calls
+                self.message = (
+                    "Stopping: valid 2D or empty localize calls are " + str(self.valid) + " of "
+                    + str(self.calls) + " (" + format(pct, ".1f") + "%), below 50%, after "
+                    + str(self.finished) + " tasks."
+                )
+                print(self.message, flush=True)
+            elif not self.stop and localize_stop(self.finished, self.parse_fail, replies):
                 self.stop = True
                 pct = 100.0 * self.parse_fail / replies
                 self.message = (
