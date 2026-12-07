@@ -84,6 +84,13 @@ def wire_messages(messages):
                     "type": "image_url",
                     "image_url": {"url": f"data:image/jpeg;base64,{encoded}"},
                 })
+            elif part.get("type") == "image_bytes":
+                encoded = base64.b64encode(part["data"]).decode()
+                mime = part.get("mime") or "image/jpeg"
+                parts.append({
+                    "type": "image_url",
+                    "image_url": {"url": f"data:{mime};base64,{encoded}"},
+                })
             else:
                 parts.append(part)
         wired.append({"role": message["role"], "content": parts})
@@ -328,10 +335,16 @@ def question_dimension(question):
 
 def verify_active(episode, frame, http=None, client=None, model=None, extra_body=None, step=None,
                   system_name="active_perception_system.txt", query_name="active_perception_query.txt",
-                  final_decision=False):
+                  final_decision=False, answerer_name="gpt-vision-active_perception_system.txt",
+                  image_bytes=None):
     system = _prompt(system_name)
     query = _prompt(query_name)
-    answerer = _prompt("gpt-vision-active_perception_system.txt")
+    answerer = _prompt(answerer_name)
+    image_part = (
+        {"type": "image_bytes", "data": image_bytes, "mime": "image/jpeg"}
+        if image_bytes is not None else
+        {"type": "image_path", "path": str(frame)}
+    )
     ask = _caller(http, client, model, "questioner", extra_body)
     answer = _caller(http, client, model, "answerer", extra_body)
     observations = []
@@ -370,7 +383,7 @@ def verify_active(episode, frame, http=None, client=None, model=None, extra_body
         answered = _timed(answer, [
             {"role": "system", "content": answerer},
             {"role": "user", "content": [
-                {"type": "image_path", "path": str(frame)},
+                image_part,
                 {"type": "text", "text": question},
             ]},
         ], "answerer")
@@ -458,6 +471,158 @@ def verify_gated_active(episode, frame, http=None, client=None, model=None, extr
     return result
 
 
+def parse_boxes(raw, limit=3):
+    """Normalized boxes, largest first. None means the reply was not the objects JSON."""
+    start = (raw or "").find("{")
+    if start < 0:
+        return None
+    try:
+        data, _end = json.JSONDecoder().raw_decode(raw[start:])
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("objects"), list):
+        return None
+    boxes = []
+    for item in data["objects"]:
+        if not isinstance(item, dict):
+            continue
+        box = item.get("bbox_2d")
+        if not isinstance(box, (list, tuple)) or len(box) != 4:
+            continue
+        try:
+            coords = [float(value) for value in box]
+        except (TypeError, ValueError):
+            continue
+        if not all(math.isfinite(value) for value in coords):
+            continue
+        boxes.append(coords)
+    boxes.sort(key=lambda box: abs((box[2] - box[0]) * (box[3] - box[1])), reverse=True)
+    return boxes[:limit]
+
+
+def _pixel(value, limit):
+    pixel = int(round(float(value) / 1000.0 * limit))
+    return max(0, min(limit - 1, pixel))
+
+
+def boxed_image(frame, box):
+    """Copy of the frame with one red rectangle. No other mark is drawn."""
+    from PIL import Image, ImageDraw
+    image = Image.open(frame).convert("RGB")
+    width, height = image.size
+    left, right = sorted((_pixel(box[0], width), _pixel(box[2], width)))
+    top, bottom = sorted((_pixel(box[1], height), _pixel(box[3], height)))
+    ImageDraw.Draw(image).rectangle([left, top, right, bottom], outline=(255, 0, 0), width=3)
+    return image
+
+
+def boxed_jpeg(frame, box):
+    import io
+    buffer = io.BytesIO()
+    boxed_image(frame, box).save(buffer, format="JPEG", quality=95)
+    return buffer.getvalue()
+
+
+def _questioner_status(log):
+    found = None
+    for call in log.get("calls") or []:
+        if call.get("role") != "questioner":
+            continue
+        parsed = call.get("parsed")
+        found = None if parsed is None else int(parsed)
+    return found
+
+
+def verify_c2(episode, frame, http=None, client=None, model=None, extra_body=None, step=None):
+    """Gate, then localize, then C's Q&A on each boxed instance."""
+    category = type_word(episode["type"])
+    gate_prompt = f"Is a {category} clearly visible and close to the camera (about 1.5 m or less)? Reply only yes or no."
+    gate = _timed(_caller(http, client, model, "gate", extra_body), [
+        {"role": "user", "content": [
+            {"type": "image_path", "path": str(frame)}, {"type": "text", "text": gate_prompt},
+        ]},
+    ], "gate", max_tokens=8)
+    answer = gate["raw"].strip().lower()
+    gate["parsed"] = answer if answer in ("yes", "no") else None
+    gate["parse_fail"] = gate["parsed"] is None
+    passed = answer == "yes"
+    calls = [gate]
+    if not passed:
+        log = {
+            "calls": calls, "tokens": _token_total(calls),
+            "latency": sum(call["latency"] for call in calls),
+            "raw": gate["raw"], "rounds": 0, "decision": "continue",
+            "parse_fail": gate["parse_fail"], "gate_passed": False,
+            "gate_answer": gate["raw"].strip(), "localized": False,
+            "boxes": [], "box_results": [], "accepted_box": None,
+            "no_box": False, "boxes_judged": 0,
+        }
+        return {"accept": False, "log": log, "estimated_distance": None, "qa_trace": []}
+    localize_text = (
+        "Find every " + category + " in the image. Reply with JSON only: "
+        + '{"objects": [{"bbox_2d": [x1, y1, x2, y2]}]}. '
+        + 'Coordinates are 0-1000 normalized. If there is none, reply {"objects": []}.'
+    )
+    localize = _timed(_caller(http, client, model, "localize", extra_body), [
+        {"role": "user", "content": [
+            {"type": "image_path", "path": str(frame)}, {"type": "text", "text": localize_text},
+        ]},
+    ], "localize")
+    parsed_boxes = parse_boxes(localize["raw"])
+    localize["parsed"] = None if parsed_boxes is None else "boxes"
+    localize["parse_fail"] = parsed_boxes is None
+    calls.append(localize)
+    boxes = parsed_boxes or []
+    if not boxes:
+        log = {
+            "calls": calls, "tokens": _token_total(calls),
+            "latency": sum(call["latency"] for call in calls),
+            "raw": localize["raw"], "rounds": 0, "decision": "continue",
+            "parse_fail": localize["parse_fail"], "gate_passed": True,
+            "gate_answer": gate["raw"].strip(), "localized": True,
+            "boxes": [], "box_results": [], "accepted_box": None,
+            "no_box": True, "boxes_judged": 0,
+        }
+        return {"accept": False, "log": log, "estimated_distance": None, "qa_trace": []}
+    box_results = []
+    accepted_box = None
+    qa_trace = []
+    estimated_distance = None
+    accept = False
+    parse_fail = False
+    raw = ""
+    for index, box in enumerate(boxes):
+        result = verify_active(
+            episode, frame, http=http, client=client, model=model, extra_body=extra_body, step=step,
+            system_name="c2_perception_system.txt", answerer_name="c2_answerer_system.txt",
+            image_bytes=boxed_jpeg(frame, box),
+        )
+        status = _questioner_status(result["log"])
+        box_results.append({
+            "bbox_2d": box, "status": status, "accepted": bool(result["accept"]),
+            "qa": result.get("qa_trace") or [],
+        })
+        calls.extend(result["log"].get("calls") or [])
+        qa_trace = result.get("qa_trace") or []
+        estimated_distance = result.get("estimated_distance")
+        parse_fail = result["log"].get("parse_fail", False)
+        raw = result["log"].get("raw") or ""
+        if result["accept"]:
+            accept = True
+            accepted_box = {"index": index, "bbox_2d": box}
+            break
+    log = {
+        "calls": calls, "tokens": _token_total(calls),
+        "latency": sum(call["latency"] for call in calls),
+        "raw": raw, "rounds": sum(1 for call in calls if call.get("role") == "questioner"),
+        "decision": "stop" if accept else "continue", "parse_fail": parse_fail,
+        "gate_passed": True, "gate_answer": gate["raw"].strip(), "localized": True,
+        "boxes": boxes, "box_results": box_results, "accepted_box": accepted_box,
+        "no_box": False, "boxes_judged": len(box_results),
+    }
+    return {"accept": accept, "log": log, "estimated_distance": estimated_distance, "qa_trace": qa_trace}
+
+
 def verify_c1(episode, frame, http=None, client=None, model=None, extra_body=None, step=None):
     """Gate, then C's questioner without the contrastive check, plus one capped final decision."""
     return verify_gated_active(
@@ -506,5 +671,6 @@ VERIFIERS = {
     "gt": verify_gt,
     "gated": verify_gated_active,
     "c1": verify_c1,
+    "c2": verify_c2,
     "gated_nodist": verify_gated_nodist,
 }

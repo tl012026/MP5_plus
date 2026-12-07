@@ -86,6 +86,12 @@ def classify_frame(accepted, item, log):
     if "final_decision" in log:
         row["final_decision"] = bool(log.get("final_decision"))
         row["final_status"] = log.get("final_status")
+    if "no_box" in log:
+        row["gate_answer"] = log.get("gate_answer")
+        row["boxes"] = log.get("boxes") or []
+        row["box_results"] = log.get("box_results") or []
+        row["accepted_box"] = log.get("accepted_box")
+        row["no_box"] = bool(log.get("no_box"))
     return row
 
 
@@ -155,6 +161,10 @@ def judge_episode(episode, verifier, root, client, model, trace_path,
     stage_tokens = Counter()
     final_calls = 0
     final_status_2 = 0
+    box_frames = Counter()
+    boxes_judged = 0
+    no_box_frames = 0
+    saw_boxes = False
     for item, log in zip(episode.get("steps") or [], scored.get("log") or []):
         accepted = log.get("decision") == "stop"
         frames.append(classify_frame(accepted, item, log))
@@ -162,6 +172,13 @@ def judge_episode(episode, verifier, root, client, model, trace_path,
             final_calls += 1
             if log.get("final_status") == 2:
                 final_status_2 += 1
+        if "localized" in log:
+            saw_boxes = True
+            boxes_judged += log.get("boxes_judged") or 0
+            if log.get("localized"):
+                box_frames[len(log.get("boxes") or [])] += 1
+                if log.get("no_box"):
+                    no_box_frames += 1
         for call in log.get("calls") or []:
             role = call.get("role") or "other"
             stage_calls[role] += 1
@@ -172,7 +189,7 @@ def judge_episode(episode, verifier, root, client, model, trace_path,
         for frame in frames:
             handle.write(json.dumps(frame) + "\n")
     counts = episode_counts(frames)
-    return {
+    row = {
         "id": episode.get("id"),
         "seed": episode.get("seed"),
         "room": episode.get("room"),
@@ -191,6 +208,11 @@ def judge_episode(episode, verifier, root, client, model, trace_path,
         "final_status_2": final_status_2,
         "classification": counts,
     }
+    if saw_boxes:
+        row["box_frames"] = {str(count): box_frames[count] for count in range(4)}
+        row["boxes_judged"] = boxes_judged
+        row["no_box_frames"] = no_box_frames
+    return row
 
 
 def write_summary(root, configs, confirm_k=2, confirm_window=4):
@@ -250,6 +272,19 @@ def write_summary(root, configs, confirm_k=2, confirm_window=4):
                 f"Final decision calls: {final_calls}. Status 2: {final_yes}.",
                 "Calls by stage: " + ", ".join(f"{name} {stage_calls[name]}" for name in sorted(stage_calls)) + ".",
                 "Tokens by stage: " + ", ".join(f"{name} {stage_tokens[name]}" for name in sorted(stage_tokens)) + ".",
+                "",
+            ]
+        if any("box_frames" in row for row in group):
+            counts = Counter()
+            judged = no_box = 0
+            for row in group:
+                counts.update(row.get("box_frames") or {})
+                judged += row.get("boxes_judged") or 0
+                no_box += row.get("no_box_frames") or 0
+            lines += [
+                "Frames with 0 boxes: " + str(counts["0"]) + ". 1 box: " + str(counts["1"])
+                + ". 2 boxes: " + str(counts["2"]) + ". 3 boxes: " + str(counts["3"]) + ".",
+                f"Boxes judged: {judged}. No box: {no_box}.",
                 "",
             ]
     text = "\n".join(lines)

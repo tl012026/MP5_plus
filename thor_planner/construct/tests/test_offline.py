@@ -544,3 +544,132 @@ def test_c1_final_decision_runs_only_at_the_cap():
     assert blocked["accept"] is False
     assert blocked["log"]["final_decision"] is False
     assert [call["role"] for call in blocked["log"]["calls"]] == ["gate"]
+
+
+def test_c2_prompts_keep_the_contrastive_check():
+    prompts = Path(__file__).resolve().parents[2] / "prompts"
+    frozen = (prompts / "active_perception_system.txt").read_text().splitlines()
+    edited = (prompts / "c2_perception_system.txt").read_text().splitlines()
+    for number in range(3, 11):
+        old = [line for line in frozen if line.startswith(f"({number})")]
+        got = [line for line in edited if line.startswith(f"({number})")]
+        assert old == got and old
+    text = "\n".join(edited)
+    assert text.startswith("(1) One object") or "(1) One object in the image is marked with a red box." in text
+    assert "If any condition fails for the object in the red box, answer status 0." in text
+    assert '"question": "What is the object in the red box?"' in text
+    assert "the mug closest to you" not in text
+    assert "The mug closest to you" not in text
+    assert "That same mug" not in text
+    answer_frozen = (prompts / "gpt-vision-active_perception_system.txt").read_text()
+    answer = (prompts / "c2_answerer_system.txt").read_text()
+    prefix = "The image marks one object with a red box. Questions about 'the object in the red box' refer to that object.\n"
+    assert answer == prefix + answer_frozen
+
+
+def test_parse_boxes_keeps_three_largest_and_rejects_garbage():
+    from verifiers import parse_boxes
+    raw = json.dumps({"objects": [
+        {"bbox_2d": [0, 0, 10, 10]},
+        {"bbox_2d": [0, 0, 50, 40]},
+        {"bbox_2d": [0, 0, 30, 30]},
+        {"bbox_2d": [0, 0, 20, 20]},
+        {"bbox_2d": "nope"},
+    ]})
+    boxes = parse_boxes(raw)
+    assert len(boxes) == 3
+    assert boxes[0] == [0, 0, 50, 40]
+    assert parse_boxes("not json") is None
+    assert parse_boxes('{"objects": []}') == []
+
+
+def test_red_box_changes_only_the_rectangle(tmp_path):
+    from PIL import Image
+    from verifiers import boxed_image
+    image = Image.new("RGB", (40, 30), (10, 20, 30))
+    path = tmp_path / "frame.png"
+    image.save(path)
+    marked = boxed_image(path, [0, 0, 250, 500])
+    assert marked.getpixel((20, 20)) == (10, 20, 30)
+    assert marked.getpixel((0, 0)) == (255, 0, 0)
+    assert marked.size == (40, 30)
+
+
+def test_c2_judges_largest_box_first_and_stops(tmp_path):
+    from PIL import Image
+    from verifiers import VERIFIERS, verify_c2, wire_messages
+    assert VERIFIERS["c2"] is verify_c2
+    image = Image.new("RGB", (40, 30), "white")
+    frame = tmp_path / "frame.jpg"
+    image.save(frame)
+    episode = _episode()
+    seen = []
+
+    def text_of(messages):
+        content = messages[-1]["content"]
+        if isinstance(content, list):
+            texts = [part.get("text", "") for part in content if part.get("type") == "text"]
+            return texts[-1] if texts else ""
+        return content
+
+    def call(messages, max_tokens):
+        text = text_of(messages)
+        if "Reply only yes or no" in text:
+            return {"raw": "yes", "prompt_tokens": 1, "completion_tokens": 1}
+        if text.startswith("Find every"):
+            return {"raw": json.dumps({"objects": [
+                {"bbox_2d": [0, 0, 100, 100]},
+                {"bbox_2d": [0, 0, 800, 800]},
+            ]}), "prompt_tokens": 2, "completion_tokens": 2}
+        if isinstance(messages[-1]["content"], list):
+            return {"raw": "Yes.", "prompt_tokens": 1, "completion_tokens": 1}
+        seen.append(messages[0]["content"])
+        status = 0 if len(seen) == 1 else 2
+        return {"raw": _status(status), "prompt_tokens": 3, "completion_tokens": 1}
+
+    result = verify_c2(episode, frame, call)
+    assert result["accept"] is True
+    assert result["log"]["boxes"][0] == [0, 0, 800, 800]
+    assert result["log"]["boxes_judged"] == 2
+    assert result["log"]["accepted_box"]["index"] == 1
+    assert result["log"]["no_box"] is False
+    assert [item["status"] for item in result["log"]["box_results"]] == [0, 2]
+    assert "contrastive" in seen[0]
+    assert "Do not ask about other objects." in seen[0]
+    assert "c1_perception_system" not in seen[0]
+    roles = [item["role"] for item in result["log"]["calls"]]
+    assert roles[:2] == ["gate", "localize"]
+    assert roles.count("questioner") == 2
+    asked = {"n": 0}
+
+    def first_accepts(messages, max_tokens):
+        text = text_of(messages)
+        if "Reply only yes or no" in text:
+            return {"raw": "yes", "prompt_tokens": 1, "completion_tokens": 1}
+        if text.startswith("Find every"):
+            return {"raw": json.dumps({"objects": [
+                {"bbox_2d": [0, 0, 100, 100]},
+                {"bbox_2d": [0, 0, 900, 900]},
+            ]}), "prompt_tokens": 1, "completion_tokens": 1}
+        asked["n"] += 1
+        return {"raw": _status(2), "prompt_tokens": 1, "completion_tokens": 1}
+
+    stopped = verify_c2(episode, frame, first_accepts)
+    assert stopped["accept"] is True
+    assert stopped["log"]["boxes_judged"] == 1
+    assert stopped["log"]["accepted_box"]["index"] == 0
+    assert asked["n"] == 1
+
+    empty = verify_c2(episode, frame, lambda messages, max_tokens: {
+        "raw": '{"objects": []}' if "Find every" in str(messages[-1]["content"]) else "yes",
+        "prompt_tokens": 1, "completion_tokens": 1,
+    })
+    assert empty["accept"] is False and empty["log"]["no_box"] is True
+
+    rejected = verify_c2(episode, frame, lambda messages, max_tokens: {
+        "raw": "no", "prompt_tokens": 1, "completion_tokens": 1,
+    })
+    assert rejected["accept"] is False and rejected["log"]["no_box"] is False
+    assert rejected["log"]["localized"] is False
+    encoded = wire_messages([{"role": "user", "content": [{"type": "image_bytes", "data": b"abc"}]}])
+    assert encoded[0]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
