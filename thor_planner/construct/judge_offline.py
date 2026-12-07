@@ -66,7 +66,7 @@ def classify_frame(accepted, item, log):
     distance_questions = [
         entry.get("question") for entry in qa if question_dimension(entry.get("question")) == "distance"
     ]
-    return {
+    row = {
         "step": item.get("step"),
         "accepted": bool(accepted),
         "dimension": dimension,
@@ -83,6 +83,10 @@ def classify_frame(accepted, item, log):
         ],
         "distance_questions": distance_questions,
     }
+    if "final_decision" in log:
+        row["final_decision"] = bool(log.get("final_decision"))
+        row["final_status"] = log.get("final_status")
+    return row
 
 
 def _decide(verifier, root, client, model, extra_body=None):
@@ -147,9 +151,22 @@ def judge_episode(episode, verifier, root, client, model, trace_path,
         max_frames=max_frames, confirm_k=confirm_k, confirm_window=confirm_window,
     )
     frames = []
+    stage_calls = Counter()
+    stage_tokens = Counter()
+    final_calls = 0
+    final_status_2 = 0
     for item, log in zip(episode.get("steps") or [], scored.get("log") or []):
         accepted = log.get("decision") == "stop"
         frames.append(classify_frame(accepted, item, log))
+        if log.get("final_decision"):
+            final_calls += 1
+            if log.get("final_status") == 2:
+                final_status_2 += 1
+        for call in log.get("calls") or []:
+            role = call.get("role") or "other"
+            stage_calls[role] += 1
+            tokens = call.get("tokens") or {}
+            stage_tokens[role] += (tokens.get("prompt") or 0) + (tokens.get("completion") or 0)
     trace_path.parent.mkdir(parents=True, exist_ok=True)
     with trace_path.open("w", encoding="utf-8") as handle:
         for frame in frames:
@@ -168,6 +185,10 @@ def judge_episode(episode, verifier, root, client, model, trace_path,
         "frames_sent": scored.get("frames_sent"),
         "calls": scored.get("calls"),
         "total_tokens": scored.get("total_tokens"),
+        "stage_calls": dict(stage_calls),
+        "stage_tokens": dict(stage_tokens),
+        "final_decision_calls": final_calls,
+        "final_status_2": final_status_2,
         "classification": counts,
     }
 
@@ -217,6 +238,20 @@ def write_summary(root, configs, confirm_k=2, confirm_window=4):
             f"Distance questions asked: {distance_questions}.",
             "",
         ]
+        if any("final_decision_calls" in row for row in group):
+            final_calls = sum(row.get("final_decision_calls") or 0 for row in group)
+            final_yes = sum(row.get("final_status_2") or 0 for row in group)
+            stage_calls = Counter()
+            stage_tokens = Counter()
+            for row in group:
+                stage_calls.update(row.get("stage_calls") or {})
+                stage_tokens.update(row.get("stage_tokens") or {})
+            lines += [
+                f"Final decision calls: {final_calls}. Status 2: {final_yes}.",
+                "Calls by stage: " + ", ".join(f"{name} {stage_calls[name]}" for name in sorted(stage_calls)) + ".",
+                "Tokens by stage: " + ", ".join(f"{name} {stage_tokens[name]}" for name in sorted(stage_tokens)) + ".",
+                "",
+            ]
     text = "\n".join(lines)
     path = Path(root) / "summary.md"
     lock_path = Path(root) / ".summary.lock"

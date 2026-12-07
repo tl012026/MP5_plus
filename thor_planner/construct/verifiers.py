@@ -327,7 +327,8 @@ def question_dimension(question):
 
 
 def verify_active(episode, frame, http=None, client=None, model=None, extra_body=None, step=None,
-                  system_name="active_perception_system.txt", query_name="active_perception_query.txt"):
+                  system_name="active_perception_system.txt", query_name="active_perception_query.txt",
+                  final_decision=False):
     system = _prompt(system_name)
     query = _prompt(query_name)
     answerer = _prompt("gpt-vision-active_perception_system.txt")
@@ -340,6 +341,7 @@ def verify_active(episode, frame, http=None, client=None, model=None, extra_body
     accept = False
     parse_fail = False
     rounds = 0
+    capped_open = False
     for round_index in range(ACTIVE_ROUNDS):
         current = "\n".join(observations) if observations else "No observations yet."
         messages = [
@@ -357,11 +359,13 @@ def verify_active(episode, frame, http=None, client=None, model=None, extra_body
         calls.append(call)
         if call["parse_fail"]:
             parse_fail = True
+            capped_open = final_decision and round_index == ACTIVE_ROUNDS - 1
             break
         if status == 2:
             accept = True
             break
         if status in (0, 3) or round_index == ACTIVE_ROUNDS - 1:
+            capped_open = final_decision and round_index == ACTIVE_ROUNDS - 1 and status == 1
             break
         answered = _timed(answer, [
             {"role": "system", "content": answerer},
@@ -378,22 +382,51 @@ def verify_active(episode, frame, http=None, client=None, model=None, extra_body
         if estimate is not None:
             estimated_distance = estimate
         observations.append(f"Q: {question}\nA: {answered['raw']}")
+    final_status = None
+    if capped_open:
+        current = "\n".join(observations) if observations else "No observations yet."
+        instruction = _prompt("c1_final_decision.txt").strip()
+        call = _timed(ask, [
+            {"role": "system", "content": system},
+            {"role": "user", "content": query.format(
+                task_text=episode.get("task_text") or "",
+                qa_history=current,
+            ) + "\n\n" + instruction},
+        ], "final")
+        call["role"] = "final"
+        status, _question = parse_status(call["raw"])
+        call["parsed"] = None if status is None else str(status)
+        call["parse_fail"] = status not in (0, 1, 2, 3)
+        calls.append(call)
+        if status not in (0, 1, 2, 3):
+            status = 0
+            parse_fail = True
+        else:
+            parse_fail = False
+        final_status = status
+        accept = status == 2
+    log = {
+        "calls": calls,
+        "tokens": _token_total(calls),
+        "latency": sum(call["latency"] for call in calls),
+        "raw": calls[-1]["raw"] if calls else "",
+        "rounds": rounds,
+        "decision": "stop" if accept else "continue",
+        "parse_fail": parse_fail,
+    }
+    if final_decision:
+        log["final_decision"] = capped_open
+        log["final_status"] = final_status
     return {
         "estimated_distance": estimated_distance, "qa_trace": qa_trace,
         "accept": accept,
-        "log": {
-            "calls": calls,
-            "tokens": _token_total(calls),
-            "latency": sum(call["latency"] for call in calls),
-            "raw": calls[-1]["raw"] if calls else "",
-            "rounds": rounds,
-            "decision": "stop" if accept else "continue",
-            "parse_fail": parse_fail,
-        },
+        "log": log,
     }
 
 
-def verify_gated_active(episode, frame, http=None, client=None, model=None, extra_body=None, step=None):
+def verify_gated_active(episode, frame, http=None, client=None, model=None, extra_body=None, step=None,
+                        system_name="active_perception_system.txt", query_name="active_perception_query.txt",
+                        final_decision=False):
     category = type_word(episode["type"])
     prompt = f"Is a {category} clearly visible and close to the camera (about 1.5 m or less)? Reply only yes or no."
     messages = [{"role": "user", "content": [
@@ -405,12 +438,17 @@ def verify_gated_active(episode, frame, http=None, client=None, model=None, extr
     gate["parse_fail"] = gate["parsed"] is None
     passed = answer == "yes"
     if passed:
-        result = verify_active(episode, frame, http=http, client=client, model=model,
-                               extra_body=extra_body, step=step)
+        result = verify_active(
+            episode, frame, http=http, client=client, model=model, extra_body=extra_body, step=step,
+            system_name=system_name, query_name=query_name, final_decision=final_decision,
+        )
         log = result["log"]
     else:
         log = dict(calls=[], tokens=0, latency=0.0, rounds=0, decision="continue",
                    raw=gate["raw"], parse_fail=gate["parse_fail"])
+        if final_decision:
+            log["final_decision"] = False
+            log["final_status"] = None
         result = {"accept": False, "log": log, "estimated_distance": None, "qa_trace": []}
     log["calls"].insert(0, gate)
     log["tokens"] += _token_total([gate])
@@ -418,6 +456,14 @@ def verify_gated_active(episode, frame, http=None, client=None, model=None, extr
     log["gate_passed"] = passed
     log["gate_answer"] = gate["raw"].strip()
     return result
+
+
+def verify_c1(episode, frame, http=None, client=None, model=None, extra_body=None, step=None):
+    """Gate, then C's questioner without the contrastive check, plus one capped final decision."""
+    return verify_gated_active(
+        episode, frame, http=http, client=client, model=model, extra_body=extra_body, step=step,
+        system_name="c1_perception_system.txt", final_decision=True,
+    )
 
 
 def verify_gated_nodist(episode, frame, http=None, client=None, model=None, extra_body=None, step=None):
@@ -459,5 +505,6 @@ VERIFIERS = {
     "active": verify_active,
     "gt": verify_gt,
     "gated": verify_gated_active,
+    "c1": verify_c1,
     "gated_nodist": verify_gated_nodist,
 }

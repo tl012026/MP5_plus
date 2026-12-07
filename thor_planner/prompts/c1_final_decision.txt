@@ -1,0 +1,1 @@
+You cannot ask any more questions. Based only on the answers above, output status 2 if every condition, including distance below 1.5 m, is confirmed for the same single object; otherwise output status 0. Use the same JSON format with an empty query.

@@ -446,3 +446,101 @@ def test_extra_body_is_sent_only_when_given():
         extra_body={"enable_thinking": False},
     )
     assert seen[1]["extra_body"] == {"enable_thinking": False}
+
+
+def test_c1_prompt_drops_only_the_contrastive_check():
+    prompts = Path(__file__).resolve().parents[2] / "prompts"
+    frozen = (prompts / "active_perception_system.txt").read_text()
+    edited = (prompts / "c1_perception_system.txt").read_text()
+    criterion = (
+        '(8) Before giving status 2, ask one contrastive question about the object\'s category, '
+        'for example: "Is the object you described definitely a bowl, and not another object of '
+        'similar shape such as a pot, pan, cup, plate or vase?" Status 2 requires a clear yes.\n'
+    )
+    pair = (
+        "- Q: Is the object you described definitely a mug, and not another object of similar "
+        "shape such as a pot, pan, cup, plate or vase?\n- A: Yes.\n"
+    )
+    mention = ", and the contrastive check was a clear yes"
+    assert frozen.count(criterion) == 1 and frozen.count(pair) == 1 and frozen.count(mention) == 1
+    assert frozen.replace(criterion, "").replace(pair, "").replace(mention, "") == edited
+    assert "(9) Ask only about these categories" in edited
+    assert "(10) A kitchen island counts as a counter top." in edited
+
+
+def _c1_exchange(final_raw, last_raw=None):
+    """Gate yes, then status 1 until the cap. last_raw replaces the 8th questioner reply."""
+    questioner = {"n": 0}
+
+    def call(messages, max_tokens):
+        content = messages[-1]["content"]
+        if isinstance(content, list):
+            text = " ".join(part.get("text", "") for part in content if isinstance(part, dict))
+            if "Reply only yes or no" in text:
+                return {"raw": "yes", "prompt_tokens": 1, "completion_tokens": 1}
+            return {"raw": "Yes.", "prompt_tokens": 1, "completion_tokens": 1}
+        questioner["n"] += 1
+        if "You cannot ask any more questions" in content:
+            assert "Q: q1" in content
+            return {"raw": final_raw, "prompt_tokens": 4, "completion_tokens": 2}
+        if last_raw is not None and questioner["n"] == ACTIVE_ROUNDS:
+            return {"raw": last_raw, "prompt_tokens": 2, "completion_tokens": 1}
+        return {
+            "raw": _status(1, question=f"q{questioner['n']}"),
+            "prompt_tokens": 2,
+            "completion_tokens": 1,
+        }
+
+    return call
+
+
+def test_c1_final_decision_runs_only_at_the_cap():
+    from verifiers import VERIFIERS, verify_c1
+    episode = _episode()
+    image = Path("frames/a.jpg")
+    assert VERIFIERS["c1"] is verify_c1
+
+    def early_call(messages, max_tokens):
+        content = messages[-1]["content"]
+        if isinstance(content, list):
+            text = " ".join(part.get("text", "") for part in content if isinstance(part, dict))
+            if "Reply only yes or no" in text:
+                assert "Is a mug clearly visible" in text
+                return {"raw": "yes", "prompt_tokens": 1, "completion_tokens": 1}
+            return {"raw": "Yes.", "prompt_tokens": 1, "completion_tokens": 1}
+        assert "You cannot ask any more questions" not in content
+        assert "contrastive" not in messages[0]["content"]
+        assert "(8)" not in messages[0]["content"]
+        return {"raw": _status(2), "prompt_tokens": 2, "completion_tokens": 1}
+
+    stopped = verify_c1(episode, image, early_call)
+    assert stopped["accept"] is True
+    assert stopped["log"]["final_decision"] is False
+    assert stopped["log"]["final_status"] is None
+    assert [call["role"] for call in stopped["log"]["calls"]] == ["gate", "questioner"]
+
+    accepted = verify_c1(episode, image, _c1_exchange(_status(2)))
+    roles = [call["role"] for call in accepted["log"]["calls"]]
+    assert accepted["accept"] is True
+    assert accepted["log"]["final_decision"] is True
+    assert accepted["log"]["final_status"] == 2
+    assert roles.count("questioner") == ACTIVE_ROUNDS
+    assert roles.count("answerer") == ACTIVE_ROUNDS - 1
+    assert roles[-1] == "final"
+
+    rejected = verify_c1(episode, image, _c1_exchange("not json"))
+    assert rejected["accept"] is False
+    assert rejected["log"]["final_decision"] is True
+    assert rejected["log"]["final_status"] == 0
+    assert rejected["log"]["decision"] == "continue"
+
+    unparsed_cap = verify_c1(episode, image, _c1_exchange(_status(0), last_raw="not json"))
+    assert unparsed_cap["log"]["final_decision"] is True
+    assert unparsed_cap["accept"] is False
+    assert unparsed_cap["log"]["final_status"] == 0
+    assert [call["role"] for call in unparsed_cap["log"]["calls"]].count("final") == 1
+
+    blocked = verify_c1(episode, image, lambda messages, max_tokens: {"raw": "no", "prompt_tokens": 1, "completion_tokens": 1})
+    assert blocked["accept"] is False
+    assert blocked["log"]["final_decision"] is False
+    assert [call["role"] for call in blocked["log"]["calls"]] == ["gate"]
