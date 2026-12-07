@@ -65,6 +65,26 @@ def make_minedojo_env(config, seed):
     return minedojo.make(**kwargs)
 
 
+def apply_setup_commands(env, config):
+    """
+    Run config.env.setup_commands (e.g. ["/gamemode creative"]) after reset. MineDojo's
+    CMDExecutor only accepts a fixed set of commands (summon, kill, time, weather, ...) and
+    silently skips the rest ("Invalid cmd ..., skipping"), so the command names used here are
+    added to that set for this process. The command reaches the server the same way as the
+    allowed ones (the "chat" action).
+    """
+    cmds = config["env"].get("setup_commands") or []
+    if not cmds:
+        return
+    from minedojo.sim.cmd_executor import CMDExecutor
+    for c in cmds:
+        if not c.startswith("/"):
+            raise ValueError(f"setup command must start with '/': {c!r}")
+        CMDExecutor.valid_cmds.add(c.split()[0][1:])
+        env.execute_cmd(c)
+        log_info(f"setup command: {c}")
+
+
 def apply_start_time(env, config):
     """
     HarvestMeta only has start_at_night (time 18000). For any other start time, set
@@ -164,6 +184,7 @@ def run_episode(task_file, seed, config, out_dir, env=None):
         if env is None:
             raw_env = make_minedojo_env(config, seed)
             raw_env.reset()
+            apply_setup_commands(raw_env, config)
             apply_start_time(raw_env, config)
             apply_start_inventory(raw_env, config)
             events, _, _, _ = raw_env.step(list(config["env"]["warmup_action"]))
@@ -282,6 +303,8 @@ def run_episode(task_file, seed, config, out_dir, env=None):
         result["outcome"] = "death"
         result["success"] = False if kind == "process" else None
         result["steps"] = exc.steps
+        result["death"] = {"life": exc.life, "last_damage": exc.damage,
+                           "obs": snapshot_obs(getattr(env, "last_obs", None))}
     except Exception as exc:
         result["outcome"] = "error"
         result["success"] = False if kind == "process" else None
@@ -302,6 +325,7 @@ def run_episode(task_file, seed, config, out_dir, env=None):
             elapsed_s=result["elapsed_s"],
             llm_counts=result["llm_counts"],
             failure_category=result["failure_category"],
+            **({"death": result["death"]} if result.get("death") else {}),
         )
         logger.close()
         if own_env and env is not None:
