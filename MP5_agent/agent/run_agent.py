@@ -85,6 +85,30 @@ def apply_setup_commands(env, config):
         log_info(f"setup command: {c}")
 
 
+def record_env_ready(env, config, events, logger):
+    """
+    Emit an "env_ready" event with the starting state, so a run can be checked against the
+    task's context settings: snapshot_obs (biome, raining, sun brightness, ...), the setup
+    settings, and the entities the lidar saw while the agent turned once in place (8 steps
+    of +45 degrees yaw on the raw env, before the step-counting wrapper; it ends facing the
+    same way). Returns the latest observation.
+    """
+    seen = {}
+    for _ in range(8):
+        events, _, _, _ = env.step([0, 0, 0, 12, 15, 0, 0, 0])
+        rays = events.get("rays") if isinstance(events, dict) else None
+        if isinstance(rays, dict) and "entity_name" in rays:
+            for n in np.asarray(rays["entity_name"]).reshape(-1).tolist():
+                n = str(n)
+                if n not in ("null", "none", ""):
+                    seen[n] = seen.get(n, 0) + 1
+    e = config["env"]
+    logger.emit("env_ready", obs=snapshot_obs(events), entities_360=seen,
+                settings={k: e.get(k) for k in ("specified_biome", "start_at_night", "start_time",
+                          "allow_time_passage", "initial_weather", "initial_mobs", "setup_commands")})
+    return events
+
+
 def apply_start_time(env, config):
     """
     HarvestMeta only has start_at_night (time 18000). For any other start time, set
@@ -189,6 +213,8 @@ def run_episode(task_file, seed, config, out_dir, env=None):
             apply_start_inventory(raw_env, config)
             events, _, _, _ = raw_env.step(list(config["env"]["warmup_action"]))
             events = wait_for_start_inventory(raw_env, config, events)
+            if config["env"].get("record_env_ready"):
+                events = record_env_ready(raw_env, config, events, logger)
         else:
             raw_env = env
             raw_env.reset()
