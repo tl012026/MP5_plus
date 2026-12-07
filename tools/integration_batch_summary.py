@@ -5,7 +5,7 @@
 
 RUN_DIR/episodes.tsv has one row per planned episode (tab-separated, with a header):
     task_name task_path task_source seed status agent_rc wall_s events_path stdout_path
-    [method biome config env]          (columns added on wz/context-tasks; optional)
+    [method biome config env]          (columns added on context-tasks; optional)
 status is one of: done, agent_timeout, skipped_no_time, not_run, interrupted.
 
 Writes RUN_DIR/results.csv and RUN_DIR/subgoals/<task>_<seed>.txt (tools/subgoal_report.py

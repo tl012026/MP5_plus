@@ -2,7 +2,7 @@
 """Automatic pre-judging of a Table 3 context episode from its .events.jsonl. No API calls.
 
 The agent writes a "find_success" event when perception accepts a frame (structured_actions.py
-on wz/context-tasks). Its "obs" holds biome_id, is_raining, sun_brightness, light levels,
+on context-tasks). Its "obs" holds biome_id, is_raining, sun_brightness, light levels,
 lidar block/entity names (rays within 10 blocks, +-60 deg) and voxel block names (5-block
 cube). Each condition in the task's "check" (configs/context_tasks.json) is checked against
 the LAST find_success event:
