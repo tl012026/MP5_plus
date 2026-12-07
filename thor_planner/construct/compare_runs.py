@@ -7,6 +7,13 @@ from collections import Counter
 from pathlib import Path
 
 COLUMNS = ("C", "gated", "rules", "v2", "v3")
+TITLES = {
+    "C": "C",
+    "gated": "gated",
+    "rules": "rule changes",
+    "v2": "per-instance v2",
+    "v3": "per-instance v3",
+}
 CLASSES = ("2d", "3d", "mixed", "empty", "parse_fail")
 LABELS = ("correct_accept", "wrong_accept", "correct_reject", "wrong_reject")
 
@@ -120,7 +127,7 @@ def report(sources, traces):
     """sources maps a column name to episode rows. traces maps v2 and v3 to frame lists."""
     lines = []
     ids = sorted(set().union(*(rows.keys() for rows in sources.values())))
-    header = ["task"] + [name for name in COLUMNS if name in sources]
+    header = ["task"] + [TITLES[name] for name in COLUMNS if name in sources]
     lines.append("\t".join(header))
     for episode_id in ids:
         cells = [episode_id]
@@ -137,7 +144,7 @@ def report(sources, traces):
             continue
         counts = Counter(row.get("outcome") for row in sources[name].values())
         text = ", ".join(label + " " + str(counts[label]) for label in sorted(counts) if label)
-        lines.append(name + " (" + str(len(sources[name])) + "): " + text)
+        lines.append(TITLES[name] + " (" + str(len(sources[name])) + "): " + text)
     lines.append("")
     if "gated" in sources and "v3" in sources:
         gated_only, v3_only, discordant, probability, numerator, denominator = mcnemar_exact(
@@ -155,7 +162,7 @@ def report(sources, traces):
         rows = list((sources.get(name) or {}).values())
         if not rows:
             continue
-        lines.append("Localize statistics " + name)
+        lines.append("Localize statistics " + TITLES[name])
         finals = Counter()
         attempts = Counter()
         reasks = box = fallback = valid = calls_n = invalid = 0
@@ -212,15 +219,15 @@ def report(sources, traces):
         if name not in traces:
             continue
         box, fallback = path_counts(traces[name])
-        lines.append(_path_line(name + " box path", box))
-        lines.append(_path_line(name + " fallback", fallback))
+        lines.append(_path_line(TITLES[name] + " box path", box))
+        lines.append(_path_line(TITLES[name] + " fallback", fallback))
     lines.append("")
     lines.append("Mean calls per task: " + ", ".join(
-        name + " " + _fmt(_mean([row.get("calls") for row in sources[name].values() if row.get("calls") is not None]))
+        TITLES[name] + " " + _fmt(_mean([row.get("calls") for row in sources[name].values() if row.get("calls") is not None]))
         for name in COLUMNS if name in sources
     ))
     lines.append("Mean tokens per task: " + ", ".join(
-        name + " " + _fmt(_mean([
+        TITLES[name] + " " + _fmt(_mean([
             row.get("total_tokens") for row in sources[name].values() if row.get("total_tokens") is not None
         ]))
         for name in COLUMNS if name in sources

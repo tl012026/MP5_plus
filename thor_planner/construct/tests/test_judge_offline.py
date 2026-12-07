@@ -14,6 +14,27 @@ import run_live as live
 from verifiers import question_dimension, verify_gated_nodist
 
 
+def test_two_in_four_uses_consecutive_target_views():
+    def step(px, dist):
+        return {"roles": {"target": {"px": px, "dist": dist}}}
+
+    close = step(100, 1.5)
+    far = step(10, 3.0)
+    assert record_trajectories.two_in_four([close, far, close])
+    assert not record_trajectories.two_in_four([close, far, far, far, close])
+    assert record_trajectories.two_in_four([far, close, far, close])
+
+
+def test_select_episodes_keeps_file_order():
+    rows = [
+        {"id": "seed0"},
+        {"id": "seed1", "regenerated": True},
+        {"id": "seed2"},
+    ]
+    assert [row["id"] for row in judge_offline.select_episodes(rows, ["seed2", "seed0"])] == ["seed0", "seed2"]
+    assert [row["id"] for row in judge_offline.select_episodes(rows, regenerated=True)] == ["seed1"]
+
+
 def test_question_dimensions():
     assert question_dimension("How far is the mug closest to you from the camera, in meters?") == "distance"
     assert question_dimension("Is the mug closest to you open or closed?") == "open"
@@ -194,6 +215,7 @@ def test_summary_reads_task_ids_and_the_requested_window(tmp_path):
     assert "Episodes 1." in text
     assert "| object | 1 | 0 |" in text
 
+
 def test_compare_runs_table_and_mcnemar(tmp_path):
     from compare_runs import load_jsonl, load_results, load_traces, report
     c_path = tmp_path / "c.jsonl"
@@ -230,12 +252,12 @@ def test_compare_runs_table_and_mcnemar(tmp_path):
         {"C": load_jsonl([c_path]), "gated": load_results(tmp_path / "gated"), "v3": load_results(tmp_path / "v3")},
         {"v3": load_traces(tmp_path / "v3")},
     )
-    assert text.splitlines()[0] == "task\tC\tgated\tv3"
+    assert text.splitlines()[0] == "task\tC\tgated\tper-instance v3"
     assert "a\tsuccess\tno_stop\tsuccess" in text
     assert "b\tfalse_stop\tno_stop\tsuccess" in text
     assert "c\t-\tsuccess\tsuccess" in text
     assert "McNemar gated vs v3, success vs not. Paired 3. Gated only 0. v3 only 2. n 2. p 0.500000 (2/4)." in text
     assert "Final: 2d 3. 3d 6. mixed 0. empty 3. parse_fail 0." in text
-    assert "v3 box path: frames 1. positive 1. correct accept 1. wrong accept 0. correct reject 0. wrong reject 0. correct 1/1." in text
-    assert "v3 fallback: frames 1. positive 0. correct accept 0. wrong accept 1. correct reject 0. wrong reject 0. correct 0/1." in text
-    assert "Mean calls per task: C 20.0, gated 6.0, v3 12.0" in text
+    assert "per-instance v3 box path: frames 1. positive 1. correct accept 1. wrong accept 0. correct reject 0. wrong reject 0. correct 1/1." in text
+    assert "per-instance v3 fallback: frames 1. positive 0. correct accept 0. wrong accept 1. correct reject 0. wrong reject 0. correct 0/1." in text
+    assert "Mean calls per task: C 20.0, gated 6.0, per-instance v3 12.0" in text
