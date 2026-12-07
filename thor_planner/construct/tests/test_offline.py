@@ -855,3 +855,40 @@ def test_localize_error_is_a_frame_error_and_does_not_ask(tmp_path):
     assert localize_stop(2, 9, 10) is False
     assert localize_stop(3, 2, 10) is False
     assert localize_stop(3, 3, 10) is True
+
+
+def test_localize_prompts_and_recall_counts():
+    from verifiers import grounding_prompt, localize_prompt, type_word
+    from localize_recall import nothing_visible, reply_status, summary_text, target_bin
+    p0 = localize_prompt("mug")
+    assert p0 == (
+        "Find every mug in the image. Reply with JSON only: "
+        '{"objects": [{"bbox_2d": [x1, y1, x2, y2]}]}. '
+        "Coordinates are 0-1000 normalized. If there is none, reply {\"objects\": []}."
+    )
+    p1 = grounding_prompt("soap bottle")
+    assert p1 == (
+        "Locate every soap bottle in the image and output their bounding boxes in JSON "
+        'as a list of objects, each with "bbox_2d" (0-1000 normalized) and "label".'
+    )
+    assert "\\" not in p1
+    assert type_word("SoapBottle") == "soap bottle"
+    assert reply_status('{"objects": []}') == "empty"
+    assert reply_status("not json") == "parse_fail"
+    assert reply_status('[{"bbox_2d": [0, 0, 10, 10]}]') == "boxes"
+    assert reply_status("", error="timed out") == "error"
+    assert target_bin(500) == "100-999"
+    assert target_bin(3000) == "1000-4999"
+    assert target_bin(8000) == "5000+"
+    assert nothing_visible({"target_px": 0, "distractors": [{"px": 0}]}) is True
+    assert nothing_visible({"target_px": 100, "distractors": []}) is False
+    rows = [
+        {"id": "a", "step": 1, "prompt": "P0", "status": "empty", "target_px": 4000, "type": "Mug", "category": "mug", "distractors": [], "raw": "none"},
+        {"id": "a", "step": 2, "prompt": "P0", "status": "boxes", "target_px": 50, "type": "Mug", "category": "mug", "distractors": [{"px": 0}], "raw": "[]"},
+        {"id": "b", "step": 1, "prompt": "P1", "status": "parse_fail", "target_px": 1200, "type": "Bowl", "category": "bowl", "distractors": [], "raw": "nope"},
+    ]
+    text = summary_text(rows)
+    assert "boxes 1. empty 1. parse_fail 0." in text
+    assert "Nothing visible: 1 frames, 1 with a box." in text
+    assert "px 4000" in text
+    assert "none" in text

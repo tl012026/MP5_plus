@@ -591,6 +591,23 @@ def _c2_shell(calls, gate, **fields):
     return log
 
 
+def localize_prompt(category):
+    """The C2 localize request. The category word is the only substitution."""
+    return (
+        "Find every " + category + " in the image. Reply with JSON only: "
+        + '{"objects": [{"bbox_2d": [x1, y1, x2, y2]}]}. '
+        + 'Coordinates are 0-1000 normalized. If there is none, reply {"objects": []}.'
+    )
+
+
+def grounding_prompt(category):
+    """Qwen-style grounding request. The category word is the only substitution."""
+    return (
+        "Locate every " + category + " in the image and output their bounding boxes in JSON "
+        + 'as a list of objects, each with "bbox_2d" (0-1000 normalized) and "label".'
+    )
+
+
 def verify_c2(episode, frame, http=None, client=None, model=None, extra_body=None, step=None):
     """Gate, then localize. Boxed C Q&A, or the frozen full-frame Q&A when localize finds nothing."""
     category = type_word(episode["type"])
@@ -612,11 +629,7 @@ def verify_c2(episode, frame, http=None, client=None, model=None, extra_body=Non
             calls, gate, gate_passed=False, localized=False, raw=gate["raw"], parse_fail=gate["parse_fail"],
         )
         return {"accept": False, "log": log, "estimated_distance": None, "qa_trace": []}
-    localize_text = (
-        "Find every " + category + " in the image. Reply with JSON only: "
-        + '{"objects": [{"bbox_2d": [x1, y1, x2, y2]}]}. '
-        + 'Coordinates are 0-1000 normalized. If there is none, reply {"objects": []}.'
-    )
+    localize_text = localize_prompt(category)
     localize = _timed(_caller(http, client, model, "localize", extra_body), [
         {"role": "user", "content": [
             {"type": "image_path", "path": str(frame)}, {"type": "text", "text": localize_text},
