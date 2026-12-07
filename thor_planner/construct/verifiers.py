@@ -608,6 +608,17 @@ def grounding_prompt(category):
     )
 
 
+def image_box_prompt(category):
+    """2D image boxes only. The category word is the only substitution."""
+    return (
+        "Locate every " + category + " in the image. Output 2D image boxes only. "
+        + "Reply with JSON only, as a list of objects, each with "
+        + '"bbox_2d" and "label". '
+        + '"bbox_2d" must be exactly four numbers [x1, y1, x2, y2], 0-1000 normalized, with x1 < x2 and y1 < y2. '
+        + "Do not output 3D boxes."
+    )
+
+
 def verify_c2(episode, frame, http=None, client=None, model=None, extra_body=None, step=None):
     """Gate, then localize. Boxed C Q&A, or the frozen full-frame Q&A when localize finds nothing."""
     category = type_word(episode["type"])

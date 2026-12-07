@@ -858,8 +858,8 @@ def test_localize_error_is_a_frame_error_and_does_not_ask(tmp_path):
 
 
 def test_localize_prompts_and_recall_counts():
-    from verifiers import grounding_prompt, localize_prompt, type_word
-    from localize_recall import nothing_visible, reply_status, summary_text, target_bin
+    from verifiers import grounding_prompt, image_box_prompt, localize_prompt, type_word
+    from localize_recall import classify_reply, nothing_visible, reply_status, summary_text, target_bin
     p0 = localize_prompt("mug")
     assert p0 == (
         "Find every mug in the image. Reply with JSON only: "
@@ -872,10 +872,21 @@ def test_localize_prompts_and_recall_counts():
         'as a list of objects, each with "bbox_2d" (0-1000 normalized) and "label".'
     )
     assert "\\" not in p1
+    p2 = image_box_prompt("soap bottle")
+    assert p2 == (
+        "Locate every soap bottle in the image. Output 2D image boxes only. "
+        'Reply with JSON only, as a list of objects, each with "bbox_2d" and "label". '
+        '"bbox_2d" must be exactly four numbers [x1, y1, x2, y2], 0-1000 normalized, with x1 < x2 and y1 < y2. '
+        "Do not output 3D boxes."
+    )
+    assert "\\" not in p2
     assert type_word("SoapBottle") == "soap bottle"
     assert reply_status('{"objects": []}') == "empty"
     assert reply_status("not json") == "parse_fail"
-    assert reply_status('[{"bbox_2d": [0, 0, 10, 10]}]') == "boxes"
+    assert reply_status('[{"bbox_2d": [0, 0, 10, 10]}]') == "2d"
+    assert reply_status('[{"bbox_2d": [0.1, 0.2, 1.5, 0.2, 0.2, 0.2, 0, 0, 0]}]') == "3d"
+    assert reply_status('[{"bbox_2d": [-1, 0, 10, 10]}]') == "mixed"
+    assert classify_reply('[{"bbox_2d": [-1, 0, 10, 10]}]')[0] == "mixed"
     assert reply_status("", error="timed out") == "error"
     assert target_bin(500) == "100-999"
     assert target_bin(3000) == "1000-4999"
@@ -883,12 +894,12 @@ def test_localize_prompts_and_recall_counts():
     assert nothing_visible({"target_px": 0, "distractors": [{"px": 0}]}) is True
     assert nothing_visible({"target_px": 100, "distractors": []}) is False
     rows = [
-        {"id": "a", "step": 1, "prompt": "P0", "status": "empty", "target_px": 4000, "type": "Mug", "category": "mug", "distractors": [], "raw": "none"},
-        {"id": "a", "step": 2, "prompt": "P0", "status": "boxes", "target_px": 50, "type": "Mug", "category": "mug", "distractors": [{"px": 0}], "raw": "[]"},
-        {"id": "b", "step": 1, "prompt": "P1", "status": "parse_fail", "target_px": 1200, "type": "Bowl", "category": "bowl", "distractors": [], "raw": "nope"},
+        {"id": "a", "step": 1, "prompt": "P0", "target_px": 4000, "type": "Mug", "category": "mug", "distractors": [], "raw": '{"objects": []}'},
+        {"id": "a", "step": 2, "prompt": "P0", "target_px": 50, "type": "Mug", "category": "mug", "distractors": [{"px": 0}], "raw": '[{"bbox_2d": [0.1, 0.2, 1.5, 0.2, 0.2, 0.2, 0, 0, 0]}]'},
+        {"id": "b", "step": 1, "prompt": "P1", "target_px": 1200, "type": "Bowl", "category": "bowl", "distractors": [], "raw": "nope"},
     ]
     text = summary_text(rows)
-    assert "boxes 1. empty 1. parse_fail 0." in text
+    assert "2D 0. 3D 1. mixed 0. empty 1. parse_fail 0." in text
     assert "Nothing visible: 1 frames, 1 with a box." in text
     assert "px 4000" in text
-    assert "none" in text
+    assert '{"objects": []}' in text
