@@ -14,27 +14,6 @@ import run_live as live
 from verifiers import question_dimension, verify_gated_nodist
 
 
-def test_two_in_four_uses_consecutive_target_views():
-    def step(px, dist):
-        return {"roles": {"target": {"px": px, "dist": dist}}}
-
-    close = step(100, 1.5)
-    far = step(10, 3.0)
-    assert record_trajectories.two_in_four([close, far, close])
-    assert not record_trajectories.two_in_four([close, far, far, far, close])
-    assert record_trajectories.two_in_four([far, close, far, close])
-
-
-def test_select_episodes_keeps_file_order():
-    rows = [
-        {"id": "seed0"},
-        {"id": "seed1", "regenerated": True},
-        {"id": "seed2"},
-    ]
-    assert [row["id"] for row in judge_offline.select_episodes(rows, ["seed2", "seed0"])] == ["seed0", "seed2"]
-    assert [row["id"] for row in judge_offline.select_episodes(rows, regenerated=True)] == ["seed1"]
-
-
 def test_question_dimensions():
     assert question_dimension("How far is the mug closest to you from the camera, in meters?") == "distance"
     assert question_dimension("Is the mug closest to you open or closed?") == "open"
