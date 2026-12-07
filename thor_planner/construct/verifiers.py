@@ -144,6 +144,23 @@ def _retryable(status):
     return status == 429 or (status is not None and 500 <= status <= 599)
 
 
+def _timeout_or_connection(exc):
+    """OpenAI timeouts and connection errors, including the httpx timeout underneath."""
+    current = exc
+    seen = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        for cls in type(current).mro():
+            name = cls.__name__
+            module = getattr(cls, "__module__", "") or ""
+            if name in ("APITimeoutError", "APIConnectionError") and "openai" in module:
+                return True
+            if ("httpx" in module or "httpcore" in module) and "Timeout" in name:
+                return True
+        current = current.__cause__
+    return False
+
+
 def _usage_value(usage, name):
     if usage is None:
         return None
@@ -153,7 +170,7 @@ def _usage_value(usage, name):
 
 
 def complete(client, model, messages, role, sleep=time.sleep, extra_body=None, max_tokens=None):
-    """One chat call. Retry 429 and 5xx; a successful response is returned immediately."""
+    """One chat call. Retry 429, 5xx, timeouts, and connection errors; a success returns immediately."""
     payload = wire_messages(messages)
     delay = 2.0
     last = None
@@ -172,7 +189,7 @@ def complete(client, model, messages, role, sleep=time.sleep, extra_body=None, m
         try:
             response = client.chat.completions.create(**kwargs)
         except Exception as exc:
-            if not _retryable(_status_code(exc)):
+            if not (_retryable(_status_code(exc)) or _timeout_or_connection(exc)):
                 raise
             last = exc
             if attempt == 7:
@@ -218,7 +235,7 @@ def _timed(http, messages, role, max_tokens=None):
     latency = result.get("latency")
     if latency is None:
         latency = time.perf_counter() - started
-    return {
+    timed = {
         "role": result.get("role") or role,
         "raw": result.get("raw") or "",
         "prompt_tokens": prompt,
@@ -227,6 +244,9 @@ def _timed(http, messages, role, max_tokens=None):
         "parsed": None,
         "tokens": {"prompt": prompt, "completion": completion},
     }
+    if result.get("error"):
+        timed["error"] = result["error"]
+    return timed
 
 
 def _token_total(calls):
@@ -471,31 +491,47 @@ def verify_gated_active(episode, frame, http=None, client=None, model=None, extr
     return result
 
 
-def parse_boxes(raw, limit=3):
-    """Normalized boxes, largest first. None means the reply was not the objects JSON."""
-    start = (raw or "").find("{")
-    if start < 0:
+def _strip_fences(raw):
+    return re.sub(r"```(?:json|JSON)?", "", raw or "").strip()
+
+
+def _box_coords(box):
+    if not isinstance(box, (list, tuple)) or len(box) != 4:
         return None
     try:
-        data, _end = json.JSONDecoder().raw_decode(raw[start:])
+        coords = [float(value) for value in box]
+    except (TypeError, ValueError):
+        return None
+    if not all(math.isfinite(value) for value in coords):
+        return None
+    return coords
+
+
+def parse_boxes(raw, limit=3):
+    """Normalized boxes, largest first. None means the reply was not box JSON."""
+    text = _strip_fences(raw)
+    starts = [index for index in (text.find("{"), text.find("[")) if index >= 0]
+    if not starts:
+        return None
+    try:
+        data, _end = json.JSONDecoder().raw_decode(text[min(starts):])
     except json.JSONDecodeError:
         return None
-    if not isinstance(data, dict) or not isinstance(data.get("objects"), list):
+    if isinstance(data, list):
+        items = data
+    elif isinstance(data, dict) and isinstance(data.get("objects"), list):
+        items = data["objects"]
+    elif isinstance(data, dict) and "bbox_2d" in data:
+        items = [data]
+    else:
         return None
     boxes = []
-    for item in data["objects"]:
+    for item in items:
         if not isinstance(item, dict):
             continue
-        box = item.get("bbox_2d")
-        if not isinstance(box, (list, tuple)) or len(box) != 4:
-            continue
-        try:
-            coords = [float(value) for value in box]
-        except (TypeError, ValueError):
-            continue
-        if not all(math.isfinite(value) for value in coords):
-            continue
-        boxes.append(coords)
+        coords = _box_coords(item.get("bbox_2d"))
+        if coords is not None:
+            boxes.append(coords)
     boxes.sort(key=lambda box: abs((box[2] - box[0]) * (box[3] - box[1])), reverse=True)
     return boxes[:limit]
 
@@ -533,8 +569,30 @@ def _questioner_status(log):
     return found
 
 
+def _first_error(calls):
+    for call in calls or []:
+        if call.get("error"):
+            return call["error"]
+    return None
+
+
+def _c2_shell(calls, gate, **fields):
+    log = {
+        "calls": calls, "tokens": _token_total(calls),
+        "latency": sum(call["latency"] for call in calls),
+        "raw": fields.pop("raw", ""),
+        "rounds": sum(1 for call in calls if call.get("role") == "questioner"),
+        "decision": "continue", "parse_fail": False, "gate_passed": fields.pop("gate_passed"),
+        "gate_answer": gate["raw"].strip(), "localized": fields.pop("localized"),
+        "boxes": [], "box_results": [], "accepted_box": None,
+        "no_box": False, "boxes_judged": 0, "fallback": False,
+    }
+    log.update(fields)
+    return log
+
+
 def verify_c2(episode, frame, http=None, client=None, model=None, extra_body=None, step=None):
-    """Gate, then localize, then C's Q&A on each boxed instance."""
+    """Gate, then localize. Boxed C Q&A, or the frozen full-frame Q&A when localize finds nothing."""
     category = type_word(episode["type"])
     gate_prompt = f"Is a {category} clearly visible and close to the camera (about 1.5 m or less)? Reply only yes or no."
     gate = _timed(_caller(http, client, model, "gate", extra_body), [
@@ -545,18 +603,14 @@ def verify_c2(episode, frame, http=None, client=None, model=None, extra_body=Non
     answer = gate["raw"].strip().lower()
     gate["parsed"] = answer if answer in ("yes", "no") else None
     gate["parse_fail"] = gate["parsed"] is None
-    passed = answer == "yes"
     calls = [gate]
-    if not passed:
-        log = {
-            "calls": calls, "tokens": _token_total(calls),
-            "latency": sum(call["latency"] for call in calls),
-            "raw": gate["raw"], "rounds": 0, "decision": "continue",
-            "parse_fail": gate["parse_fail"], "gate_passed": False,
-            "gate_answer": gate["raw"].strip(), "localized": False,
-            "boxes": [], "box_results": [], "accepted_box": None,
-            "no_box": False, "boxes_judged": 0,
-        }
+    if gate.get("error"):
+        log = _c2_shell(calls, gate, gate_passed=False, localized=False, raw=gate["raw"], frame_error=gate["error"])
+        return {"accept": False, "log": log, "estimated_distance": None, "qa_trace": []}
+    if answer != "yes":
+        log = _c2_shell(
+            calls, gate, gate_passed=False, localized=False, raw=gate["raw"], parse_fail=gate["parse_fail"],
+        )
         return {"accept": False, "log": log, "estimated_distance": None, "qa_trace": []}
     localize_text = (
         "Find every " + category + " in the image. Reply with JSON only: "
@@ -568,22 +622,50 @@ def verify_c2(episode, frame, http=None, client=None, model=None, extra_body=Non
             {"type": "image_path", "path": str(frame)}, {"type": "text", "text": localize_text},
         ]},
     ], "localize")
-    parsed_boxes = parse_boxes(localize["raw"])
-    localize["parsed"] = None if parsed_boxes is None else "boxes"
-    localize["parse_fail"] = parsed_boxes is None
     calls.append(localize)
-    boxes = parsed_boxes or []
-    if not boxes:
-        log = {
-            "calls": calls, "tokens": _token_total(calls),
-            "latency": sum(call["latency"] for call in calls),
-            "raw": localize["raw"], "rounds": 0, "decision": "continue",
-            "parse_fail": localize["parse_fail"], "gate_passed": True,
-            "gate_answer": gate["raw"].strip(), "localized": True,
-            "boxes": [], "box_results": [], "accepted_box": None,
-            "no_box": True, "boxes_judged": 0,
-        }
+    if localize.get("error"):
+        log = _c2_shell(
+            calls, gate, gate_passed=True, localized=True, raw=localize["raw"],
+            frame_error=localize["error"], localize_raw=localize["raw"],
+        )
         return {"accept": False, "log": log, "estimated_distance": None, "qa_trace": []}
+    parsed_boxes = parse_boxes(localize["raw"])
+    if parsed_boxes is None:
+        localize_status = "parse_fail"
+        localize["parsed"] = None
+        localize["parse_fail"] = True
+        boxes = []
+    elif not parsed_boxes:
+        localize_status = "empty"
+        localize["parsed"] = "empty"
+        localize["parse_fail"] = False
+        boxes = []
+    else:
+        localize_status = "boxes"
+        localize["parsed"] = "boxes"
+        localize["parse_fail"] = False
+        boxes = parsed_boxes
+    if localize_status != "boxes":
+        result = verify_active(
+            episode, frame, http=http, client=client, model=model, extra_body=extra_body, step=step,
+        )
+        calls.extend(result["log"].get("calls") or [])
+        error = _first_error(calls)
+        accept = bool(result["accept"]) and error is None
+        log = _c2_shell(
+            calls, gate, gate_passed=True, localized=True, raw=result["log"].get("raw") or "",
+            parse_fail=result["log"].get("parse_fail", False),
+            decision="stop" if accept else "continue",
+            localize_status=localize_status, localize_raw=localize["raw"],
+            no_box=localize_status == "empty", fallback=True,
+        )
+        if error:
+            log["frame_error"] = error
+        return {
+            "accept": accept, "log": log,
+            "estimated_distance": None if error else result.get("estimated_distance"),
+            "qa_trace": [] if error else (result.get("qa_trace") or []),
+        }
     box_results = []
     accepted_box = None
     qa_trace = []
@@ -591,6 +673,7 @@ def verify_c2(episode, frame, http=None, client=None, model=None, extra_body=Non
     accept = False
     parse_fail = False
     raw = ""
+    error = None
     for index, box in enumerate(boxes):
         result = verify_active(
             episode, frame, http=http, client=client, model=model, extra_body=extra_body, step=step,
@@ -607,19 +690,24 @@ def verify_c2(episode, frame, http=None, client=None, model=None, extra_body=Non
         estimated_distance = result.get("estimated_distance")
         parse_fail = result["log"].get("parse_fail", False)
         raw = result["log"].get("raw") or ""
+        error = _first_error(result["log"].get("calls") or [])
+        if error:
+            accept = False
+            break
         if result["accept"]:
             accept = True
             accepted_box = {"index": index, "bbox_2d": box}
             break
-    log = {
-        "calls": calls, "tokens": _token_total(calls),
-        "latency": sum(call["latency"] for call in calls),
-        "raw": raw, "rounds": sum(1 for call in calls if call.get("role") == "questioner"),
-        "decision": "stop" if accept else "continue", "parse_fail": parse_fail,
-        "gate_passed": True, "gate_answer": gate["raw"].strip(), "localized": True,
-        "boxes": boxes, "box_results": box_results, "accepted_box": accepted_box,
-        "no_box": False, "boxes_judged": len(box_results),
-    }
+    log = _c2_shell(
+        calls, gate, gate_passed=True, localized=True, raw=raw, parse_fail=parse_fail,
+        decision="stop" if accept else "continue",
+        boxes=boxes, box_results=box_results, accepted_box=accepted_box,
+        boxes_judged=len(box_results), localize_status="boxes", localize_raw=localize["raw"],
+    )
+    if error:
+        log["frame_error"] = error
+        accept = False
+        log["decision"] = "continue"
     return {"accept": accept, "log": log, "estimated_distance": estimated_distance, "qa_trace": qa_trace}
 
 

@@ -3,6 +3,7 @@
 import argparse
 import fcntl
 import json
+import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -92,6 +93,14 @@ def classify_frame(accepted, item, log):
         row["box_results"] = log.get("box_results") or []
         row["accepted_box"] = log.get("accepted_box")
         row["no_box"] = bool(log.get("no_box"))
+    if "localize_raw" in log:
+        row["localize_raw"] = log.get("localize_raw")
+    if "localize_status" in log:
+        row["localize_status"] = log.get("localize_status")
+    if "fallback" in log:
+        row["fallback"] = bool(log.get("fallback"))
+    if log.get("frame_error"):
+        row["frame_error"] = log.get("frame_error")
     return row
 
 
@@ -99,16 +108,27 @@ def _decide(verifier, root, client, model, extra_body=None):
     fn = VERIFIERS[verifier]
 
     def decide(episode, item):
-        result = fn(
-            episode, root / item["frame"], client=client, model=model,
-            extra_body=extra_body, step=item,
-        )
+        try:
+            result = fn(
+                episode, root / item["frame"], client=client, model=model,
+                extra_body=extra_body, step=item,
+            )
+        except Exception as exc:
+            return False, {
+                "calls": [], "tokens": 0, "latency": 0.0, "raw": "", "rounds": 0,
+                "decision": "continue", "parse_fail": False, "qa_trace": [],
+                "frame_error": repr(exc)[:300],
+            }
         log = dict(result["log"])
         log["qa_trace"] = list(result.get("qa_trace") or [])
         log["distance_questions"] = list(log.get("distance_questions") or [
             entry.get("question") for entry in log["qa_trace"]
             if question_dimension(entry.get("question")) == "distance"
         ])
+        failed = next((call.get("error") for call in log.get("calls") or [] if call.get("error")), None)
+        if failed:
+            log["frame_error"] = failed
+            return False, log
         return result["accept"], log
 
     return decide
@@ -165,6 +185,9 @@ def judge_episode(episode, verifier, root, client, model, trace_path,
     boxes_judged = 0
     no_box_frames = 0
     saw_boxes = False
+    localize_boxes = localize_empty = localize_parse_fail = 0
+    fallback_frames = 0
+    saw_localize = False
     for item, log in zip(episode.get("steps") or [], scored.get("log") or []):
         accepted = log.get("decision") == "stop"
         frames.append(classify_frame(accepted, item, log))
@@ -172,13 +195,23 @@ def judge_episode(episode, verifier, root, client, model, trace_path,
             final_calls += 1
             if log.get("final_status") == 2:
                 final_status_2 += 1
-        if "localized" in log:
+        status = log.get("localize_status")
+        if status in ("boxes", "empty", "parse_fail") or "localize_raw" in log:
+            saw_localize = True
+        if status == "boxes":
             saw_boxes = True
+            localize_boxes += 1
             boxes_judged += log.get("boxes_judged") or 0
-            if log.get("localized"):
-                box_frames[len(log.get("boxes") or [])] += 1
-                if log.get("no_box"):
-                    no_box_frames += 1
+            box_frames[min(3, len(log.get("boxes") or []))] += 1
+        elif status == "empty":
+            saw_boxes = True
+            localize_empty += 1
+            box_frames[0] += 1
+            no_box_frames += 1
+        elif status == "parse_fail":
+            localize_parse_fail += 1
+        if log.get("fallback"):
+            fallback_frames += 1
         for call in log.get("calls") or []:
             role = call.get("role") or "other"
             stage_calls[role] += 1
@@ -212,6 +245,11 @@ def judge_episode(episode, verifier, root, client, model, trace_path,
         row["box_frames"] = {str(count): box_frames[count] for count in range(4)}
         row["boxes_judged"] = boxes_judged
         row["no_box_frames"] = no_box_frames
+    if saw_localize:
+        row["localize_boxes"] = localize_boxes
+        row["localize_empty"] = localize_empty
+        row["localize_parse_fail"] = localize_parse_fail
+        row["fallback_frames"] = fallback_frames
     return row
 
 
@@ -287,6 +325,18 @@ def write_summary(root, configs, confirm_k=2, confirm_window=4):
                 f"Boxes judged: {judged}. No box: {no_box}.",
                 "",
             ]
+        if any("localize_parse_fail" in row for row in group):
+            boxes = empty = failed = fallback = 0
+            for row in group:
+                boxes += row.get("localize_boxes") or 0
+                empty += row.get("localize_empty") or 0
+                failed += row.get("localize_parse_fail") or 0
+                fallback += row.get("fallback_frames") or 0
+            lines += [
+                f"Localize replies: boxes {boxes}. empty {empty}. parse_fail {failed}.",
+                f"Fallback frames: {fallback}.",
+                "",
+            ]
     text = "\n".join(lines)
     path = Path(root) / "summary.md"
     lock_path = Path(root) / ".summary.lock"
@@ -295,6 +345,42 @@ def write_summary(root, configs, confirm_k=2, confirm_window=4):
         fcntl.flock(lock, fcntl.LOCK_EX)
         path.write_text(text)
     return path
+
+
+def localize_stop(tasks_finished, parse_fail, replies):
+    """True once three tasks are done and parse_fail is more than 20% of localize replies."""
+    return tasks_finished >= 3 and replies > 0 and parse_fail * 5 > replies
+
+
+class LocalizeGuard:
+    """Stop the job after the first three tasks if localization usually fails to parse."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.finished = 0
+        self.boxes = 0
+        self.empty = 0
+        self.parse_fail = 0
+        self.stop = False
+        self.message = ""
+
+    def note(self, row):
+        with self.lock:
+            self.finished += 1
+            self.boxes += row.get("localize_boxes") or 0
+            self.empty += row.get("localize_empty") or 0
+            self.parse_fail += row.get("localize_parse_fail") or 0
+            replies = self.boxes + self.empty + self.parse_fail
+            if not self.stop and localize_stop(self.finished, self.parse_fail, replies):
+                self.stop = True
+                pct = 100.0 * self.parse_fail / replies
+                self.message = (
+                    "Stopping: localize parse_fail is " + str(self.parse_fail) + " of " + str(replies)
+                    + " replies (" + format(pct, ".1f") + "%), above 20%, after " + str(self.finished)
+                    + " tasks."
+                )
+                print(self.message, flush=True)
+        return self.stop
 
 
 def shard_episodes(episodes, shard, shards):
@@ -344,21 +430,33 @@ def main(argv=None):
     (out / "results").mkdir(parents=True, exist_ok=True)
     (out / "trace").mkdir(parents=True, exist_ok=True)
     client = dashscope_client()
+    guard = LocalizeGuard()
 
     def run(episode):
-        for config in args.configs:
-            dest = out / "results" / f"{episode['id']}_{config}.json"
-            if dest.exists():
-                print(f"{episode['id']} {config} cached", flush=True)
-                continue
-            print(f"{episode['id']} {config}", flush=True)
-            row = judge_episode(
-                episode, config, root, client, args.model,
-                out / "trace" / f"{episode['id']}_{config}.jsonl",
-                confirm_k=args.confirm_k, confirm_window=args.confirm_window,
-                max_frames=args.max_frames, extra_body=extra_body,
-            )
-            dest.write_text(json.dumps(row, indent=2) + "\n")
+        if guard.stop:
+            return
+        try:
+            for config in args.configs:
+                if guard.stop:
+                    return
+                dest = out / "results" / f"{episode['id']}_{config}.json"
+                if dest.exists():
+                    print(f"{episode['id']} {config} cached", flush=True)
+                    if config == "c2":
+                        guard.note(json.loads(dest.read_text()))
+                    continue
+                print(f"{episode['id']} {config}", flush=True)
+                row = judge_episode(
+                    episode, config, root, client, args.model,
+                    out / "trace" / f"{episode['id']}_{config}.jsonl",
+                    confirm_k=args.confirm_k, confirm_window=args.confirm_window,
+                    max_frames=args.max_frames, extra_body=extra_body,
+                )
+                dest.write_text(json.dumps(row, indent=2) + "\n")
+                if config == "c2":
+                    guard.note(row)
+        except Exception as exc:
+            print(f"{episode.get('id')} error {exc!r}", flush=True)
 
     if args.workers > 1:
         with ThreadPoolExecutor(max_workers=args.workers) as pool:
@@ -368,6 +466,8 @@ def main(argv=None):
             run(episode)
     summary = write_summary(out, args.configs, args.confirm_k, args.confirm_window)
     print(f"summary {summary}", flush=True)
+    if guard.stop:
+        return 2
     return 0
 
 

@@ -211,6 +211,98 @@ def test_retry_on_429_then_success_is_not_retried():
     assert sleeps == [2.0]
 
 
+def test_timeout_and_connection_errors_use_the_same_backoff():
+    from types import SimpleNamespace
+    import verifiers
+
+    class ReadTimeout(Exception):
+        pass
+
+    ReadTimeout.__module__ = "httpx"
+
+    class APITimeoutError(Exception):
+        pass
+
+    APITimeoutError.__module__ = "openai"
+
+    class APIConnectionError(Exception):
+        pass
+
+    APIConnectionError.__module__ = "openai"
+
+    class Completions:
+        def __init__(self):
+            self.n = 0
+
+        def create(self, **kwargs):
+            self.n += 1
+            if self.n == 1:
+                raise ReadTimeout("read timed out")
+            message = SimpleNamespace(content="ok")
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=message)],
+                usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1),
+            )
+
+    completions = Completions()
+    client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    sleeps = []
+    got = verifiers.complete(
+        client, "qwen3-vl-plus", [{"role": "user", "content": "hello"}], "gate", sleep=sleeps.append,
+    )
+    assert got["raw"] == "ok"
+    assert sleeps == [2.0]
+    assert completions.n == 2
+
+    class Always:
+        def create(self, **kwargs):
+            raise APIConnectionError("connection reset")
+
+    sleeps = []
+    exhausted = verifiers.complete(
+        SimpleNamespace(chat=SimpleNamespace(completions=Always())),
+        "qwen3-vl-plus", [{"role": "user", "content": "hello"}], "localize", sleep=sleeps.append,
+    )
+    assert exhausted["raw"] == ""
+    assert "connection reset" in exhausted["error"]
+    assert sleeps == [2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0]
+
+    class Once:
+        def __init__(self):
+            self.n = 0
+
+        def create(self, **kwargs):
+            self.n += 1
+            raise APITimeoutError("timed out")
+
+    once = Once()
+    try:
+        verifiers.complete(
+            SimpleNamespace(chat=SimpleNamespace(completions=once)),
+            "qwen3-vl-plus", [{"role": "user", "content": "hello"}], "gate", sleep=lambda _delay: None,
+        )
+    except APITimeoutError:
+        raise AssertionError("timeout escaped complete()")
+    assert once.n == 8
+
+    class Boom(Exception):
+        pass
+
+    class Bad:
+        def create(self, **kwargs):
+            raise Boom("nope")
+
+    try:
+        verifiers.complete(
+            SimpleNamespace(chat=SimpleNamespace(completions=Bad())),
+            "qwen3-vl-plus", [{"role": "user", "content": "hello"}], "gate", sleep=lambda _delay: None,
+        )
+    except Boom:
+        pass
+    else:
+        raise AssertionError("unrelated errors must still raise")
+
+
 def test_image_is_sent_as_jpeg_base64(tmp_path):
     import base64
     from types import SimpleNamespace
@@ -581,6 +673,12 @@ def test_parse_boxes_keeps_three_largest_and_rejects_garbage():
     assert boxes[0] == [0, 0, 50, 40]
     assert parse_boxes("not json") is None
     assert parse_boxes('{"objects": []}') == []
+    listed = parse_boxes('[{"bbox_2d": [0, 0, 10, 10]}, {"bbox_2d": [0, 0, 40, 40]}]')
+    assert listed[0] == [0, 0, 40, 40]
+    single = parse_boxes('{"bbox_2d": [1, 2, 30, 40], "label": "mug"}')
+    assert single == [[1, 2, 30, 40]]
+    fenced = parse_boxes("```json\n[{\"bbox_2d\": [0, 0, 5, 5]}]\n```")
+    assert fenced == [[0, 0, 5, 5]]
 
 
 def test_red_box_changes_only_the_rectangle(tmp_path):
@@ -633,6 +731,9 @@ def test_c2_judges_largest_box_first_and_stops(tmp_path):
     assert result["log"]["boxes_judged"] == 2
     assert result["log"]["accepted_box"]["index"] == 1
     assert result["log"]["no_box"] is False
+    assert result["log"]["localize_status"] == "boxes"
+    assert result["log"]["fallback"] is False
+    assert result["log"]["localize_raw"]
     assert [item["status"] for item in result["log"]["box_results"]] == [0, 2]
     assert "contrastive" in seen[0]
     assert "Do not ask about other objects." in seen[0]
@@ -665,6 +766,8 @@ def test_c2_judges_largest_box_first_and_stops(tmp_path):
         "prompt_tokens": 1, "completion_tokens": 1,
     })
     assert empty["accept"] is False and empty["log"]["no_box"] is True
+    assert empty["log"]["localize_status"] == "empty"
+    assert empty["log"]["fallback"] is True
 
     rejected = verify_c2(episode, frame, lambda messages, max_tokens: {
         "raw": "no", "prompt_tokens": 1, "completion_tokens": 1,
@@ -673,3 +776,82 @@ def test_c2_judges_largest_box_first_and_stops(tmp_path):
     assert rejected["log"]["localized"] is False
     encoded = wire_messages([{"role": "user", "content": [{"type": "image_bytes", "data": b"abc"}]}])
     assert encoded[0]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+
+
+def test_parse_fail_falls_back_to_the_frozen_frame_check(tmp_path):
+    from PIL import Image
+    from verifiers import verify_c2
+    image = Image.new("RGB", (20, 20), "white")
+    frame = tmp_path / "frame.jpg"
+    image.save(frame)
+    seen = []
+
+    def call(messages, max_tokens):
+        content = messages[-1]["content"]
+        if isinstance(content, list):
+            texts = [part.get("text", "") for part in content if part.get("type") == "text"]
+            text = texts[-1] if texts else ""
+            if "Reply only yes or no" in text:
+                return {"raw": "yes", "prompt_tokens": 1, "completion_tokens": 1}
+            if text.startswith("Find every"):
+                return {"raw": "not json", "prompt_tokens": 1, "completion_tokens": 1}
+            assert any(part.get("type") == "image_path" for part in content)
+            return {"raw": "Yes.", "prompt_tokens": 1, "completion_tokens": 1}
+        seen.append(messages[0]["content"])
+        return {"raw": _status(2), "prompt_tokens": 1, "completion_tokens": 1}
+
+    result = verify_c2(_episode(), frame, call)
+    assert result["accept"] is True
+    assert result["log"]["localize_status"] == "parse_fail"
+    assert result["log"]["no_box"] is False
+    assert result["log"]["fallback"] is True
+    assert result["log"]["localize_raw"] == "not json"
+    assert "Several objects of the target type may be in view." in seen[0]
+    assert "Do not ask about other objects." not in seen[0]
+
+
+def test_localize_error_is_a_frame_error_and_does_not_ask(tmp_path):
+    from PIL import Image
+    from judge_offline import _decide, localize_stop
+    from verifiers import VERIFIERS, verify_c2
+    image = Image.new("RGB", (20, 20), "white")
+    frame = tmp_path / "frame.jpg"
+    image.save(frame)
+    asked = {"n": 0}
+
+    def call(messages, max_tokens):
+        content = messages[-1]["content"]
+        text = content if isinstance(content, str) else " ".join(
+            part.get("text", "") for part in content if isinstance(part, dict)
+        )
+        if "Reply only yes or no" in text:
+            return {"raw": "yes", "prompt_tokens": 1, "completion_tokens": 1}
+        if "Find every" in text:
+            return {"raw": "", "error": "timed out", "prompt_tokens": 1, "completion_tokens": 1}
+        asked["n"] += 1
+        return {"raw": _status(2), "prompt_tokens": 1, "completion_tokens": 1}
+
+    result = verify_c2(_episode(), frame, call)
+    assert result["accept"] is False
+    assert result["log"]["frame_error"] == "timed out"
+    assert "localize_status" not in result["log"]
+    assert result["log"]["fallback"] is False
+    assert result["log"]["localize_raw"] == ""
+    assert asked["n"] == 0
+
+    def boom(*args, **kwargs):
+        raise TimeoutError("read timed out")
+
+    old = VERIFIERS["c2"]
+    VERIFIERS["c2"] = boom
+    try:
+        accept, log = _decide("c2", tmp_path, None, "qwen3-vl-plus")(
+            _episode(), {"frame": frame.name, "step": 1, "roles": {}},
+        )
+    finally:
+        VERIFIERS["c2"] = old
+    assert accept is False
+    assert "read timed out" in log["frame_error"]
+    assert localize_stop(2, 9, 10) is False
+    assert localize_stop(3, 2, 10) is False
+    assert localize_stop(3, 3, 10) is True
