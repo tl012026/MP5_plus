@@ -8,8 +8,8 @@ from config import load_config, DEFAULT_CONFIG_PATH, resolve_api_key
 from llm_factory import get_openai_key
 from runtime import runtime
 from event_logger import EventLogger
-from env_wrapper import EnvWrapper, EpisodeTimeout, EpisodeDeath
-from structured_actions import reset_state
+from env_wrapper import EnvWrapper, EpisodeTimeout, EpisodeDeath, EpisodeStop
+from structured_actions import reset_state, explore_above_ground
 from success import classify_task_kind, inventory_has_item, snapshot_obs, failure_category
 from utils.ground_truth import DEFAULT_FOV_V_DEG
 import argparse
@@ -94,7 +94,7 @@ def wait_for_start_inventory(env, config, events, max_ticks=40):
     return events
 
 
-def run_episode(task_file, seed, config, out_dir, env=None):
+def run_episode(task_file, seed, config, out_dir, env=None, step_hook=None):
     """
     Run one task file as one episode. The planner-performer-patroller loop is unchanged.
     env: optional already-created env (tests inject a fake). Otherwise MineDojo is constructed.
@@ -147,9 +147,13 @@ def run_episode(task_file, seed, config, out_dir, env=None):
         else:
             raw_env = env
             raw_env.reset()
+            if getattr(raw_env, "apply_start_inventory", False):
+                apply_start_inventory(raw_env, config)
             events, _, _, _ = raw_env.step(list(config["env"]["warmup_action"]))
+            if getattr(raw_env, "apply_start_inventory", False):
+                events = wait_for_start_inventory(raw_env, config, events)
 
-        wrapped = EnvWrapper(raw_env, config["eval"]["max_steps"], logger=logger)
+        wrapped = EnvWrapper(raw_env, config["eval"]["max_steps"], logger=logger, step_hook=step_hook)
         env = wrapped
         log_info(seed)
 
@@ -257,6 +261,12 @@ def run_episode(task_file, seed, config, out_dir, env=None):
 
         result["obs_snapshot"] = snapshot_obs(getattr(env, "last_obs", None))
 
+    except EpisodeStop as exc:
+        # A step hook stopped the episode (not used with MP5's own stop rule).
+        result["outcome"] = "self_reported"
+        result["steps"] = exc.steps
+        result["self_reported_steps"] = exc.steps
+        result["stop_reason"] = exc.reason
     except EpisodeTimeout as exc:
         result["outcome"] = "timeout"
         result["success"] = False if kind == "process" else None
@@ -308,6 +318,75 @@ def _workflow_has_find(workflow_dict):
             if action.get("name") == "find":
                 return True
     return False
+
+
+def run_find_only(target, seed, config, out_dir, env, mode, step_hook=None, task_text=None):
+    """MP5's Find on one target with no Planner, Patroller, Percipient or LLM call.
+
+    mode "gt": step_hook ends the episode (EpisodeStop) when the task's conditions hold.
+    mode "never": explore until max_steps; step_hook only records.
+    The workflow is the one MP5's Planner writes for a creative Find task: find(target).
+    When Find gives up (its own 10000-step explore limit), it is called again, as a retried
+    subgoal would be.
+    """
+    if mode not in ("gt", "never"):
+        raise ValueError("mode must be gt or never")
+    out_dir = Path(out_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    prev_cwd = os.getcwd()
+    os.chdir(AGENT_DIR)
+    logger = EventLogger(out_dir.parent / f"{out_dir.name}.events.jsonl")
+    runtime.bind(out_dir, config["eval"], event_logger=logger)
+    runtime.find_mode = mode
+    reset_state()
+    log_path = runtime.logs_dir / "agent.log"
+    logging.basicConfig(filename=str(log_path), filemode="w", level=logging.INFO, format="%(message)s", force=True)
+    started = time.time()
+    result = {"task": task_text, "target": target, "seed": seed, "find_mode": mode, "outcome": None,
+              "steps": 0, "self_reported_steps": None, "find_calls": 0}
+    wrapped = None
+    try:
+        env.reset()
+        if getattr(env, "apply_start_inventory", False):
+            apply_start_inventory(env, config)
+        events, _, _, _ = env.step(list(config["env"]["warmup_action"]))
+        if getattr(env, "apply_start_inventory", False):
+            events = wait_for_start_inventory(env, config, events)
+        wrapped = EnvWrapper(env, config["eval"]["max_steps"], logger=logger, step_hook=step_hook)
+        if step_hook is not None:
+            step_hook(events, 0)  # the frame the agent starts on
+        find_obj = update_find_obj_name(target)
+        log_info(f"Task: {task_text}")
+        while True:
+            result["find_calls"] += 1
+            logger.emit("action", name="find", args={"obj": find_obj}, start_step=wrapped.steps, mode=mode)
+            explore_above_ground(env=wrapped, object=find_obj, underground=False, memory=None,
+                                 percipient=None, task_information={"description": task_text})
+    except EpisodeStop as exc:
+        result["outcome"] = "self_reported"
+        result["steps"] = exc.steps
+        result["self_reported_steps"] = exc.steps
+        result["stop_reason"] = exc.reason
+    except EpisodeTimeout as exc:
+        result["outcome"] = "timeout"
+        result["steps"] = exc.steps
+    except EpisodeDeath as exc:
+        result["outcome"] = "death"
+        result["steps"] = exc.steps
+    except Exception as exc:
+        result["outcome"] = "error"
+        result["error"] = repr(exc)
+        log_info(f"Episode error: {exc}")
+    finally:
+        result["steps"] = result["steps"] or (wrapped.steps if wrapped is not None else 0)
+        result["elapsed_s"] = time.time() - started
+        logger.emit("episode_end", outcome=result["outcome"], steps=result["steps"],
+                    elapsed_s=result["elapsed_s"], find_mode=mode)
+        logger.close()
+        runtime.reset()
+        reset_state()
+        os.chdir(prev_cwd)
+    return result
 
 
 def main():

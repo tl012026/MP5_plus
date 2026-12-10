@@ -16,6 +16,11 @@ class Runtime:
         self.save_frames = False
         self.save_perception_images = True
         self.event_logger = None
+        # Find mode: "llm" asks the Percipient (MP5 as published); "gt" and "never" make no
+        # Percipient or LLM call (gt episodes are ended by the env wrapper's stop hook).
+        self.find_mode = "llm"
+        # env.step calls so far, kept by EnvWrapper; perception events log it.
+        self.env_steps = 0
 
     def bind(self, out_dir, eval_cfg, event_logger=None):
         self.out_dir = Path(out_dir)

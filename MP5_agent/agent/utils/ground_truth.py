@@ -221,6 +221,15 @@ def scene_ground_truth(obs, fov_v_deg=DEFAULT_FOV_V_DEG, image_hw=DEFAULT_IMAGE_
             continue
         entities[entity] = min(entities.get(entity, math.inf), entity_d)
 
+    view = obs.get("oracle_view")
+    if isinstance(view, dict):
+        # The creative16 runner (eval/run_creative16.py) puts here what lfnav's judge sees:
+        # visible hits on the image-aligned rays, HUD patches left out. Prefer it to MP5's grid.
+        entities = {e["name"]: e["distance"] for e in view.get("entities") or []}
+        blocks = {b["name"]: [b["rays"], b["distance"]] for b in view.get("blocks") or []}
+        in_view = view.get("rays_in_view", in_view)
+        count = view.get("rays_total", count)
+
     loc = obs.get("location_stats") or {}
     biome_id = _float(_first(loc.get("biome_id")))
     biome_id = int(biome_id) if biome_id is not None else None
@@ -248,6 +257,7 @@ def scene_ground_truth(obs, fov_v_deg=DEFAULT_FOV_V_DEG, image_hw=DEFAULT_IMAGE_
         "rays_total": count,
         "fov_filtered": angles,
         "fov_v_deg": float(fov_v_deg),
+        "source": "lfnav_aligned_rays" if isinstance(view, dict) else "mp5_lidar",
     }
 
 

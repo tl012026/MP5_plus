@@ -3,6 +3,12 @@ from utils import *
 from utils.ground_truth import OraclePercipient, OracleObservationError, scene_ground_truth
 from llm_factory import create_chat_openai
 
+
+def _env_steps():
+    """env.step calls so far in this episode (EnvWrapper keeps it in runtime)."""
+    from runtime import runtime
+    return getattr(runtime, "env_steps", None)
+
 class Percipient:
     def __init__(
         self,
@@ -168,6 +174,7 @@ class Percipient:
                         method=self.answer_method,
                         latency_s=time.time() - t0,
                         gt=self._ground_truth(),
+                        step=_env_steps(),
                     )
 
                 log_info(f"MLLM Answer: {answer}")
@@ -231,6 +238,7 @@ class Percipient:
                     method=self.answer_method,
                     latency_s=time.time() - t0,
                     gt=self._ground_truth(),
+                    step=_env_steps(),
                 )
 
             log_info(f"MLLM Answer: {answer}")
