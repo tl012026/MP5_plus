@@ -11,6 +11,7 @@ from event_logger import EventLogger
 from env_wrapper import EnvWrapper, EpisodeTimeout, EpisodeDeath
 from structured_actions import reset_state
 from success import classify_task_kind, inventory_has_item, snapshot_obs, failure_category
+from utils.ground_truth import DEFAULT_FOV_V_DEG
 import argparse
 import os
 import numpy as np
@@ -65,11 +66,41 @@ def apply_start_inventory(env, config):
     ])
 
 
+def _start_inventory_target(config):
+    """{name: total quantity} from config.env.start_inventory, in MineDojo's obs spelling."""
+    target = {}
+    for it in config["env"].get("start_inventory") or []:
+        name = str(it["name"]).replace("_", " ")
+        target[name] = target.get(name, 0) + it["quantity"]
+    return target
+
+
+def wait_for_start_inventory(env, config, events, max_ticks=40):
+    """
+    MineDojo applies set_inventory over the following ticks, so the first observation can show
+    only some slots (seen: coal 3 of 6 on seed 10001). Step no-ops on the raw env, before the
+    step-counting wrapper, until every start item is present. Returns the latest observation.
+    """
+    target = _start_inventory_target(config)
+    if not target:
+        return events
+    noop = [0, 0, 0, 12, 12, 0, 0, 0]
+    for _ in range(max_ticks):
+        have = count_inventory(events["inventory"]["name"].tolist(), events["inventory"]["quantity"].tolist())
+        if all(have.get(k, 0) >= v for k, v in target.items()):
+            return events
+        events, _, _, _ = env.step(noop)
+    log_info(f"WARNING: start inventory {target} not visible after {max_ticks} ticks; continuing")
+    return events
+
+
 def run_episode(task_file, seed, config, out_dir, env=None):
     """
     Run one task file as one episode. The planner-performer-patroller loop is unchanged.
     env: optional already-created env (tests inject a fake). Otherwise MineDojo is constructed.
     """
+    # Resolve CLI paths against the caller's cwd before switching to prompt files.
+    task_file = Path(task_file).expanduser().resolve()
     out_dir = Path(out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     # load_prompt() and task relative paths assume cwd is MP5_agent/agent/
@@ -112,6 +143,7 @@ def run_episode(task_file, seed, config, out_dir, env=None):
             raw_env.reset()
             apply_start_inventory(raw_env, config)
             events, _, _, _ = raw_env.step(list(config["env"]["warmup_action"]))
+            events = wait_for_start_inventory(raw_env, config, events)
         else:
             raw_env = env
             raw_env.reset()
@@ -127,6 +159,7 @@ def run_episode(task_file, seed, config, out_dir, env=None):
             use_history_workflow=False,
             ckpt_dir=str(runtime.out_dir),
             model_cfg=config["models"]["memory"],
+            embedding_cfg=config.get("embeddings"),
         )
         patroller = Patroller(
             openai_key=openai_key, memory=memory,
@@ -146,6 +179,13 @@ def run_episode(task_file, seed, config, out_dir, env=None):
             answer_gpt_name=perc.get("gpt_vision_model"),
             gpt_vision_base_url=perc.get("gpt_vision_base_url"),
             event_logger=logger,
+            # find() saves the frame and asks about it with no env step in between,
+            # so the wrapper's last observation is the frame's observation.
+            obs_provider=lambda: wrapped.last_obs,
+            oracle_cfg={
+                "fov_v_deg": float(perc.get("oracle_fov_v_deg") or DEFAULT_FOV_V_DEG),
+                "image_hw": list(config["env"]["image_size"]),
+            },
         )
         share_memory(memory=memory, events=events)
 

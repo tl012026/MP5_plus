@@ -1,5 +1,6 @@
 import time
 from utils import *
+from utils.ground_truth import OraclePercipient, OracleObservationError, scene_ground_truth
 from llm_factory import create_chat_openai
 
 class Percipient:
@@ -9,25 +10,29 @@ class Percipient:
         memory,
         question_model_name="gpt-4-0613",
         answer_method="active",     # active or caption
-        answer_model="mllm",        # mllm or gpt-vision
+        answer_model="mllm",        # mllm, gpt-vision or oracle
         answer_mllm_url=None,       # mllm url
         answer_gpt_name=None,       # gpt-4-vision-preview
         temperature=0,
         question_model_cfg=None,
         gpt_vision_base_url=None,
         event_logger=None,
+        obs_provider=None,          # returns the observation of the frame being asked about
+        oracle_cfg=None,            # fov_v_deg and image_hw for utils/ground_truth.py
     ):
         if question_model_cfg is None:
             question_model_cfg = {"model_name": question_model_name, "base_url": None, "temperature": temperature}
         self.perception_llm = create_chat_openai(question_model_cfg)
         self.event_logger = event_logger
+        self.obs_provider = obs_provider
+        self.oracle_cfg = dict(oracle_cfg or {})
 
         self.memory = memory
         self.answer_method = answer_method
         self.answer_model = answer_model
 
         assert self.answer_method in ["active", "caption"], "Please input correct method of perception"
-        assert self.answer_model in ["mllm", "gpt-vision"], "Please input correct model of perception"
+        assert self.answer_model in ["mllm", "gpt-vision", "oracle"], "Please input correct model of perception"
         assert self.memory is not None, "Please input memory"
 
         if self.answer_model == "mllm":
@@ -42,8 +47,28 @@ class Percipient:
                 openai_key=openai_key,
                 base_url=gpt_vision_base_url,
             )
+
+        elif self.answer_model == "oracle":
+            assert obs_provider is not None, "The oracle needs obs_provider"
+            self.mllm = OraclePercipient(obs_provider=obs_provider, **self.oracle_cfg)
         else:
             raise ValueError("Percipient's answer mllm is incorrect.")
+
+
+    def _ask(self, question, file_path, query_type=None):
+        if self.answer_model == "oracle":
+            return self.mllm.query(question, file_path, query_type=query_type)
+        return self.mllm.query(question, file_path)
+
+
+    def _ground_truth(self):
+        """Ground truth of the frame just asked about, logged beside the answer. Never raises."""
+        if self.obs_provider is None:
+            return None
+        try:
+            return scene_ground_truth(self.obs_provider(), **self.oracle_cfg)
+        except Exception as e:
+            return {"error": repr(e)}
 
 
     def perceive(self, task_information, find_obj, file_path, max_retries=5):
@@ -131,16 +156,18 @@ class Percipient:
 
                 ## Interact with MLLM
                 t0 = time.time()
-                answer = self.mllm.query(question_dict['query']['question'], file_path)
+                answer = self._ask(question_dict['query']['question'], file_path, question_dict['query'].get('type'))
                 if self.event_logger:
                     self.event_logger.emit(
                         "perception_call",
                         question=question_dict['query']['question'],
+                        query_type=question_dict['query'].get('type'),
                         image_path=file_path,
                         answer=answer,
                         backend=self.answer_model,
                         method=self.answer_method,
                         latency_s=time.time() - t0,
+                        gt=self._ground_truth(),
                     )
 
                 log_info(f"MLLM Answer: {answer}")
@@ -151,6 +178,9 @@ class Percipient:
                         "info": answer
                     })
 
+        except OracleObservationError:
+            # A missing observation is a wiring bug, not a flaky model reply: do not retry.
+            raise
         except Exception as e:
             log_info(f"Error arises in Active Perception part: {e} Trying again!\n\n")
             self.memory.reset_current_environment_information()
@@ -190,7 +220,7 @@ class Percipient:
         try:
             ## Interact with MLLM
             t0 = time.time()
-            answer = self.mllm.query("Could you describe this Minecraft image?", file_path)
+            answer = self._ask("Could you describe this Minecraft image?", file_path)
             if self.event_logger:
                 self.event_logger.emit(
                     "perception_call",
@@ -200,6 +230,7 @@ class Percipient:
                     backend=self.answer_model,
                     method=self.answer_method,
                     latency_s=time.time() - t0,
+                    gt=self._ground_truth(),
                 )
 
             log_info(f"MLLM Answer: {answer}")
@@ -220,6 +251,8 @@ class Percipient:
                 log_info(f"************Active Perception Failure: {check_dict['thoughts']}***********\n")
                 return 0 
 
+        except OracleObservationError:
+            raise
         except Exception as e:
             log_info(f"Error arises in Caption Perception part: {e} Trying again!\n\n")
             self.memory.reset_current_environment_information()

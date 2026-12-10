@@ -170,8 +170,8 @@ def validate_config(cfg):
             raise ValueError(f"config.percipient missing {f}")
     if cfg["percipient"]["answer_method"] not in ("active", "caption"):
         raise ValueError("percipient.answer_method must be active or caption")
-    if cfg["percipient"]["answer_model"] not in ("mllm", "gpt-vision"):
-        raise ValueError("percipient.answer_model must be mllm or gpt-vision")
+    if cfg["percipient"]["answer_model"] not in ("mllm", "gpt-vision", "oracle"):
+        raise ValueError("percipient.answer_model must be mllm, gpt-vision or oracle")
     if "env" not in cfg:
         raise ValueError("config missing env")
     for f in _ENV_REQUIRED:
