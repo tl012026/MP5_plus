@@ -212,11 +212,13 @@ class StepJudge:
         self.path = 0.0
         self.start = self.prev = None
         self.judge_s = 0.0
+        self.n = 0
 
     def __call__(self, _obs, step):
         from env_wrapper import EpisodeStop
 
         t0 = time.perf_counter()
+        self.n += 1
         obs = self.adapter.lfnav_obs
         scene = scene_state_from_obs(obs, self.cfg)
         verdict = judge_stop(self.spec, scene, None)
@@ -370,6 +372,7 @@ def run_one(task_id, seed, mode, mp5_config, out, difficulty, max_steps, voxel_r
             "missing_steps": judge.missing,
             "timeline": judge.timeline,
             "judge_s": round(judge.judge_s, 1),
+            "judged_steps": judge.n,
         })
         record["category"] = classify(outcome, bool(verdict.get("sr_a")) if stopped else False,
                                       judge.first_met_step, steps if stopped else None, int(max_steps))
