@@ -109,6 +109,15 @@ def classify_frame(accepted, item, log):
         row["fallback"] = bool(log.get("fallback"))
     if log.get("frame_error"):
         row["frame_error"] = log.get("frame_error")
+    row["call_usage"] = []
+    for call in log.get("calls") or []:
+        tokens = call.get("tokens") or {}
+        row["call_usage"].append({
+            "role": call.get("role"),
+            "prompt_tokens": tokens.get("prompt", call.get("prompt_tokens")),
+            "completion_tokens": tokens.get("completion", call.get("completion_tokens")),
+            "reasoning_tokens": tokens.get("reasoning", call.get("reasoning_tokens")),
+        })
     return row
 
 
@@ -187,6 +196,7 @@ def judge_episode(episode, verifier, root, client, model, trace_path,
     frames = []
     stage_calls = Counter()
     stage_tokens = Counter()
+    prompt_tokens = completion_tokens = reasoning_tokens = 0
     final_calls = 0
     final_status_2 = 0
     box_frames = Counter()
@@ -241,7 +251,13 @@ def judge_episode(episode, verifier, root, client, model, trace_path,
             role = call.get("role") or "other"
             stage_calls[role] += 1
             tokens = call.get("tokens") or {}
-            stage_tokens[role] += (tokens.get("prompt") or 0) + (tokens.get("completion") or 0)
+            prompt = tokens.get("prompt") if tokens.get("prompt") is not None else call.get("prompt_tokens")
+            completion = tokens.get("completion") if tokens.get("completion") is not None else call.get("completion_tokens")
+            reasoning = tokens.get("reasoning") if "reasoning" in tokens else call.get("reasoning_tokens")
+            stage_tokens[role] += (prompt or 0) + (completion or 0)
+            prompt_tokens += prompt or 0
+            completion_tokens += completion or 0
+            reasoning_tokens += reasoning or 0
     trace_path.parent.mkdir(parents=True, exist_ok=True)
     with trace_path.open("w", encoding="utf-8") as handle:
         for frame in frames:
@@ -260,6 +276,9 @@ def judge_episode(episode, verifier, root, client, model, trace_path,
         "frames_sent": scored.get("frames_sent"),
         "calls": scored.get("calls"),
         "total_tokens": scored.get("total_tokens"),
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "reasoning_tokens": reasoning_tokens,
         "stage_calls": dict(stage_calls),
         "stage_tokens": dict(stage_tokens),
         "final_decision_calls": final_calls,
@@ -323,10 +342,23 @@ def write_summary(root, configs, confirm_k=2, confirm_window=4):
         lines += ["", "| dimension | wrong reject | wrong accept |", "|---|---:|---:|"]
         for name in dimensions:
             lines.append(f"| {name} | {wrong_reject[name]} | {wrong_accept[name]} |")
+        calls = sum(row.get("calls") or 0 for row in group)
+        prompt_total = sum(row.get("prompt_tokens") or 0 for row in group)
+        completion_total = sum(row.get("completion_tokens") or 0 for row in group)
+        reasoning_total = sum(row.get("reasoning_tokens") or 0 for row in group)
+        tasks = len(group)
+
+        def _mean(total):
+            return format(total / tasks, ".1f") if tasks else "0"
+
         lines += [
             "",
             f"Positive frames: {positive}. Gate yes: {gate_yes}. Gate no: {gate_no}. Gate other: {gate_other}.",
             f"Distance questions asked: {distance_questions}.",
+            f"Calls: {calls}. Mean calls per task: {_mean(calls)}.",
+            f"Prompt tokens: {prompt_total}. Mean prompt tokens per task: {_mean(prompt_total)}.",
+            f"Completion tokens: {completion_total}. Mean completion tokens per task: {_mean(completion_total)}.",
+            f"Reasoning tokens: {reasoning_total}. Mean reasoning tokens per task: {_mean(reasoning_total)}.",
             "",
         ]
         if any("final_decision_calls" in row for row in group):

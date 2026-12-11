@@ -97,11 +97,44 @@ def wire_messages(messages):
     return wired
 
 
+def _llm_endpoint():
+    """OpenAI-compatible endpoint. All three variables are required; otherwise DashScope stays in use."""
+    base = (os.environ.get("LLM_BASE_URL") or "").strip()
+    key = (os.environ.get("LLM_API_KEY") or "").strip()
+    model = (os.environ.get("LLM_MODEL") or "").strip()
+    if base and key and model:
+        return base, key, model
+    return None
+
+
 def dashscope_client():
     from openai import OpenAI
+    endpoint = _llm_endpoint()
+    if endpoint:
+        base, key, _model = endpoint
+        return OpenAI(api_key=key, base_url=base)
     key = os.environ.get("VLM_API_KEY") or os.environ.get("DASHSCOPE_API_KEY")
     base_url = os.environ.get("VLM_BASE_URL") or os.environ.get("DASHSCOPE_BASE_URL")
     return OpenAI(api_key=key, base_url=base_url)
+
+
+def _request_model(model):
+    endpoint = _llm_endpoint()
+    if endpoint:
+        return endpoint[2]
+    return model
+
+
+def _request_extra(extra_body):
+    """Drop DashScope thinking flags and attach reasoning effort only for the alternate endpoint."""
+    if _llm_endpoint() is None:
+        return extra_body
+    body = dict(extra_body or {})
+    body.pop("enable_thinking", None)
+    effort = (os.environ.get("LLM_REASONING_EFFORT") or "").strip()
+    if effort:
+        body["reasoning"] = {"effort": effort}
+    return body or None
 
 
 def _starts(text, label):
@@ -169,9 +202,32 @@ def _usage_value(usage, name):
     return getattr(usage, name, None)
 
 
+def _reasoning_tokens(usage):
+    """Reasoning tokens when the response reports them, otherwise None."""
+    if usage is None:
+        return None
+    direct = _usage_value(usage, "reasoning_tokens")
+    if direct is not None:
+        return direct
+    for name in ("completion_tokens_details", "output_tokens_details"):
+        value = _usage_value(_usage_value(usage, name), "reasoning_tokens")
+        if value is not None:
+            return value
+    extra = _usage_value(usage, "model_extra")
+    if isinstance(extra, dict):
+        if extra.get("reasoning_tokens") is not None:
+            return extra.get("reasoning_tokens")
+        details = extra.get("completion_tokens_details") or extra.get("output_tokens_details") or {}
+        if isinstance(details, dict) and details.get("reasoning_tokens") is not None:
+            return details.get("reasoning_tokens")
+    return None
+
+
 def complete(client, model, messages, role, sleep=time.sleep, extra_body=None, max_tokens=None):
     """One chat call. Retry 429, 5xx, timeouts, and connection errors; a success returns immediately."""
     payload = wire_messages(messages)
+    model = _request_model(model)
+    extra_body = _request_extra(extra_body)
     delay = 2.0
     last = None
     for attempt in range(8):
@@ -205,6 +261,7 @@ def complete(client, model, messages, role, sleep=time.sleep, extra_body=None, m
             "raw": raw,
             "prompt_tokens": _usage_value(usage, "prompt_tokens"),
             "completion_tokens": _usage_value(usage, "completion_tokens"),
+            "reasoning_tokens": _reasoning_tokens(usage),
             "latency": time.perf_counter() - started,
         }
     return {
@@ -213,6 +270,7 @@ def complete(client, model, messages, role, sleep=time.sleep, extra_body=None, m
         "error": repr(last)[:300] if last else None,
         "prompt_tokens": None,
         "completion_tokens": None,
+        "reasoning_tokens": None,
         "latency": 0.0,
     }
 
@@ -232,6 +290,7 @@ def _timed(http, messages, role, max_tokens=None):
     result = http(messages, max_tokens) or {}
     prompt = result.get("prompt_tokens")
     completion = result.get("completion_tokens")
+    reasoning = result.get("reasoning_tokens")
     latency = result.get("latency")
     if latency is None:
         latency = time.perf_counter() - started
@@ -240,9 +299,10 @@ def _timed(http, messages, role, max_tokens=None):
         "raw": result.get("raw") or "",
         "prompt_tokens": prompt,
         "completion_tokens": completion,
+        "reasoning_tokens": reasoning,
         "latency": latency,
         "parsed": None,
-        "tokens": {"prompt": prompt, "completion": completion},
+        "tokens": {"prompt": prompt, "completion": completion, "reasoning": reasoning},
     }
     if result.get("error"):
         timed["error"] = result["error"]
