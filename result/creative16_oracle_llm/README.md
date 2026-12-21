@@ -45,7 +45,7 @@ Categories: A 37, B 0, C 5, D 33, E 5.
    - **No look-around:** after the turn, `explore_above_ground` walks straight ahead and turns only when something blocks it.
    - **The data:** of the 55 episodes with a summoned mob, MP5 found 11 of the 14 whose mob was inside the view after the turn (bearing −138° to −42°). It found 1 of the other 41; `gt_stop`, which stops perfectly, found 6 of those 41. Every grass, cow or pig success met SR-a by step 6. In the 43 such episodes where nothing met SR-a by step 6, MP5 found the target 0 times.
    - **Direction:** the data fits a left turn. Mobs in the mirrored window to the right (+42° to +138°) were found 0 of 20 times.
-   - **Status:** so far this is a correlation over 15 worlds. Two `gt_stop` ablation runs, one with no turn and one with a 4 × 90° look-around, are testing the cause.
+   - **Status:** so far this is a correlation over 15 worlds. A `gt_stop` run with a 4 × 90° look-around in place of the turn tests the cause (prediction below).
 2. **The level comparison is not meaningful here.**
    - Under the oracle, biome, time and weather are set by the scene and read exactly, so they never failed. The only conditions that ever failed were the target itself (59 episodes), `near` (21) and brightness (4, all 4-4, while the agent stood in dark spots for 254–1,188 steps).
    - The level differences are within the world-level intervals. They reflect where the mob landed and how the task is worded, not how many conditions there are.
@@ -55,7 +55,16 @@ Categories: A 37, B 0, C 5, D 33, E 5.
    - **C = 5** is one trajectory: in the seed-19 plains world, a pig is in view only at steps 502–514. MP5 called the Percipient at steps 487 and 524, about once per ~37-step Find iteration.
 4. **All deaths are from cactus** in the desert x-3 tasks (5). `/difficulty peaceful` does not prevent cactus damage.
 5. **The paper rule (88%) is well above target found (46%)**, because 33 timeouts that never met SR-a pass under it.
-6. **The controller, not perception, is the limit.** lfnav's rule controller C1, also with ground-truth perception, scored 10/10 SR-b on 1-3 and 1-4 easy under `main.yaml` ([`report_c1_main.md`](../lfnav_basline/report_c1_main.md), 2026-11-12). MP5 got 4/10 SR-a and 0/10 SR-b on the same cells. The perception, scenes, seeds and judge are the same; only the controller differs. The C1 run used an older commit.
+6. **Even with perfect perception, MP5's controller caps target found at 46%; perception errors can only lower it further.** For comparison, lfnav's rule controller C1, also with ground-truth perception, scored 10/10 SR-b on 1-3 and 1-4 easy under `main.yaml` ([`report_c1_main.md`](../lfnav_basline/report_c1_main.md), 2026-11-12, older commit). MP5 got 4/10 SR-a and 0/10 SR-b on the same cells.
+
+## Start-up ablation: prediction
+
+Written on 2026-12-21, before the look-around run; 1 of its 80 episodes had finished (1-3 seed 9, found at step 1). The run is `gt_stop` with `--startup lookaround`: no warmup turn, then four judged 90° turns before Find. Episodes with a summoned animal target (cow and pig tasks, 4-3 excluded) number 35:
+
+- **Look-around: about 20–30/35 found.**
+- Stock: 9/35 in this run (oracle_llm) and 11/35 in stock `gt_stop`, the paired reference. The two extra are the seed-19 pig frames at steps 502–514.
+
+Once the run finishes, results are split by stop step (0 = start frame, 1–4 = look-around, > 4 = walking) and compared episode by episode with stock `gt_stop`.
 
 ## Caveats
 
@@ -68,6 +77,6 @@ Categories: A 37, B 0, C 5, D 33, E 5.
 
 - `episodes/<task>/<seed>.json`: one JSON per episode, with the per-step judge timeline, start state, spawn offsets and LLM call counts. The `gt_stop` episodes are in [`../creative16_gt_stop/`](../creative16_gt_stop/).
 - `creative16_report.md`, `creative16_episodes.csv`, `creative16_summary.json`: the tables, including the per-level bootstrap and the start-up turn table. Regenerate them with `python eval/creative16_report.py result/creative16_oracle_llm/episodes --out result/creative16_oracle_llm`.
-- Run command: `run.sh llm <out> 4 --answer-model oracle`. That starts 4 workers, each running `eval/run_creative16.py --mode llm --shard i/4 --skip-done`.
+- Launch scripts and the exact commands of every run: [`slurm/creative16/LAUNCH.md`](../../slurm/creative16/LAUNCH.md), with `run.sh` and the look-around job [`slurm/creative16_gt_ablation.sbatch`](../../slurm/creative16_gt_ablation.sbatch).
 - Raw logs: frames, MP5 event logs and Minecraft logs (282 MB) are on the HPC at `/scratch/jl16678/mp5_runs/creative16/oracle_llm/`.
 - How the work was done, where the agent failed, and how the results were verified: [`AGENT_LOG.md`](AGENT_LOG.md).

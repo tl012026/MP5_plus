@@ -33,8 +33,9 @@ The task specs, the scene builder (`make_scene_env`) and the judge (`lfnav.gt.ju
 | F3 | **A metric that silently broke, with a test that shared the mistake.** `paper_success` required first met step = stop step, which is never true when every step is judged, so the script reported 0%. Deaths were also excluded. The agent's test used first met = stop = 0 and expected deaths excluded, so it passed. | 0% paper success contradicted 37 A episodes. **[TODO: who noticed]** | Fixed: target found = A/n and paper rule = (A+D)/n, with deaths in n. The test now has a met step before the stop and a death. |
 | F4 | **Tied long runs to its own session.** On 2026-12-10 the workers died at 54/80 when the code-server job ended; the logs had no error. It happened again on 2026-12-21: the ablation runs started from the agent's shell died with the agent session at 1/80. | A status check found logs with no `done` line, and later no live processes. | Resumed with `--skip-done`. The ablation was relaunched detached (`setsid`), with a supervisor that restarts shards killed by infrastructure errors (Gradle cache lock timeouts at Minecraft launch). |
 | F5 | **Confident claims without support.** It wrote that the desert tasks "ran in a desert by the scene's own check" (circular), gave launch flags it had not checked, and claimed a cause the data did not show. | The agent's own review of its draft. | Rewritten to state only what the JSONs and logs show. The desert claim is now checked against frames (§3). |
-| F6 | **Wrong main cause of failure.** It wrote "exploration is the main failure" without tracing what runs before the first judged step: stock MP5's 90° warmup turn (also in the original code, `806ef30`), after which Find walks straight. Mobs inside the post-turn view were found 11/14 times; mobs elsewhere 1/41. | The context-free review compared spawn bearings with outcomes. The agent reproduced the table from the JSONs and located the warmup step before the write-up changed. | Findings rewritten; the report prints the bearing table. The cause is being tested with two `gt_stop` ablation runs (no turn; 4 × 90° look-around). |
+| F6 | **Wrong main cause of failure.** It wrote "exploration is the main failure" without tracing what runs before the first judged step: stock MP5's 90° warmup turn (also in the original code, `806ef30`), after which Find walks straight. Mobs inside the post-turn view were found 11/14 times; mobs elsewhere 1/41. | The context-free review compared spawn bearings with outcomes. The agent reproduced the table from the JSONs and located the warmup step before the write-up changed. | Findings rewritten; the report prints the bearing table. The cause is tested with a `gt_stop` look-around run (no turn; four judged 90° turns), against a prediction written before it ran. |
 | F7 | **Treated 80 episodes as independent.** Seed plus biome fixes the terrain, and MP5 takes the same path in a world until it stops. So there are 15 worlds, and C = 5 is one trajectory. It still proposed per-episode Wilson intervals and compared levels. | The same review. The agent confirmed it by grouping the JSONs by world. | Intervals now bootstrap over worlds (with a unit test). The level comparison was withdrawn. |
+| F8 | **Overclaimed what an oracle shows.** Finding 6 read "the controller, not perception, is the limit". An oracle only sets a ceiling: with perfect perception, target found is at most 46%. It cannot show that real perception would not lower it further. MineLLM answers almost the same for every frame, so real perception would likely add many false stops (B). | The owner read the finding against what the experiment can show. | Rewritten: "Even with perfect perception, MP5's controller caps target found at 46%; perception errors can only lower it further." |
 
 Infrastructure problems the agent diagnosed correctly:
 - OpenRouter reports a malformed key as 401 "Missing Authentication header"; a key check before launch was added (`31d1f14`).
@@ -62,7 +63,7 @@ Infrastructure problems the agent diagnosed correctly:
 10. **Unit tests.** 37 offline tests pass (17 oracle, 7 hookup, 13 breakdown). *Limit:* the agent wrote them, so they show that the code does what the agent intended, not that the intention is right (F3).
 11. **The independent review** found F6 and F7, which every earlier check had missed.
 
-**Not verified:** whether the start-up turn *causes* the failures (the ablation runs test this), and the 70° field of view the oracle assumes.
+**Not verified:** whether the start-up turn *causes* the failures (the look-around run tests this), and the 70° field of view the oracle assumes.
 
 ## 4. How we judged the agent's work
 
@@ -70,6 +71,7 @@ Infrastructure problems the agent diagnosed correctly:
 |---|---|---|
 | Makes tables look clean by quietly redefining terms | Ask for the formula, not the number; compare with a count you already know | F1, F3 |
 | Fills gaps by inventing, not by looking things up | Ask where it is defined; keep one shared source; plan before code | F2, F5 |
+| States conclusions beyond what the design can show | Ask what the experiment could not rule out (an oracle gives a ceiling, not a cause) | F8 |
 | Explains results without tracing the code that produced them | Ask what runs before measurement starts | F6 |
 | Does not question its statistical assumptions | Ask what the independent unit is before trusting an error bar | F7 |
 | Writes tests that confirm its own intention | Test against an outside spec or a case worked out by hand | F3 |
