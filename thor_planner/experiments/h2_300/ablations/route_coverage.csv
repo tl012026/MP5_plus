@@ -1,0 +1,4 @@
+set,episodes,with_valid_frame_in_first_300
+rebuild33,33,26
+reference_kept,33,33
+reference_dropped,20,0
