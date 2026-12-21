@@ -1,0 +1,126 @@
+{
+  "task": "1-3",
+  "difficulty": "easy",
+  "seed": 39,
+  "policy": "mp5-oracle-active",
+  "find_mode": "llm",
+  "max_steps": 3000,
+  "protocol": "creative16-v3",
+  "initial_metrics": {
+    "world_seed": 39,
+    "reroll_count": 0,
+    "difficulty_unmet": false,
+    "initial_target_visible": false,
+    "initial_target_distance": 7.254494667053223,
+    "initial_target_distance_rays": 7.254494667053223,
+    "initial_distance_beyond_range": false,
+    "_numeric_initial_distance": 7.254494667053223,
+    "spawn_failed": false,
+    "spawn_attempts": 1,
+    "spawn_offsets": [
+      {
+        "dx": 6,
+        "dy": 2,
+        "dz": -5,
+        "radius": 7.767367028351082,
+        "bearing_deg": -127.79057803283445,
+        "y": 2,
+        "name": "cow"
+      }
+    ],
+    "target_spawn_offset": {
+      "dx": 6,
+      "dz": -5
+    },
+    "n_targets_spawned": 1,
+    "natural_mobs_cleared": false,
+    "vegetation_cleared": false,
+    "spawn_target_distance": 7.810249675906656,
+    "natural_target_closer": false,
+    "peaceful_sent": true,
+    "peaceful_ok": true,
+    "spawn_underground": false,
+    "underground_rerolls": 0,
+    "can_see_sky": true
+  },
+  "start_state": {
+    "biome_id": 1,
+    "biome_lfnav": "plains",
+    "biome_vanilla_1_11": "plains",
+    "sun_brightness": 0.9656600952148438,
+    "time": "day",
+    "is_raining": false,
+    "light_level": 15.0,
+    "creatures_in_view": [],
+    "blocks_in_view": [
+      {
+        "name": "grass",
+        "distance": 2.2
+      },
+      {
+        "name": "grass block",
+        "distance": 4.2
+      }
+    ],
+    "water": {
+      "voxel_radius": 5,
+      "nearest": null,
+      "within_10": false
+    },
+    "sr_a": false,
+    "missing": [
+      "target"
+    ]
+  },
+  "mp5": {
+    "task_file": "/scratch/jl16678/mp5_runs/creative16/oracle_llm/1-3/39/task/creative/1-3.json",
+    "task_kind": "creative",
+    "seed": 39,
+    "success": null,
+    "outcome": "self_reported",
+    "steps": 6,
+    "elapsed_s": 11.462173700332642,
+    "self_reported_steps": 6,
+    "failure_category": null,
+    "llm_counts": {
+      "planner_call": 1,
+      "perception_call": 1,
+      "action": 1,
+      "patroller": 2,
+      "subgoal": 2
+    },
+    "inventory": {
+      "dirt": 6.0,
+      "coal": 6.0
+    }
+  },
+  "sr_a": true,
+  "sr_b": false,
+  "false_stop": false,
+  "timeout": false,
+  "path_length": 0.0,
+  "spl": 0.0,
+  "missing": [],
+  "reason": "conditions_hold_but_too_far",
+  "distance_blocks": 7.221986770629883,
+  "steps": 6,
+  "outcome": "self_reported",
+  "initial_target_distance": 7.254494667053223,
+  "difficulty_unmet": false,
+  "target_never_seen": false,
+  "first_met_step": 1,
+  "met_steps": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+  ],
+  "missing_steps": {},
+  "timeline": [],
+  "judge_s": 0.1,
+  "judged_steps": 6,
+  "category": "A",
+  "elapsed_s": 63.8
+}

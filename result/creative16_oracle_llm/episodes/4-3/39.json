@@ -1,0 +1,146 @@
+{
+  "task": "4-3",
+  "difficulty": "easy",
+  "seed": 39,
+  "policy": "mp5-oracle-active",
+  "find_mode": "llm",
+  "max_steps": 3000,
+  "protocol": "creative16-v3",
+  "initial_metrics": {
+    "world_seed": 39001,
+    "reroll_count": 1,
+    "difficulty_unmet": false,
+    "initial_target_visible": false,
+    "initial_target_distance": 6.558984756469727,
+    "initial_target_distance_rays": 6.558984756469727,
+    "initial_distance_beyond_range": false,
+    "_numeric_initial_distance": 6.558984756469727,
+    "spawn_failed": false,
+    "spawn_attempts": 1,
+    "spawn_offsets": [
+      {
+        "dx": 0,
+        "dy": 2,
+        "dz": -7,
+        "radius": 6.938679593331558,
+        "bearing_deg": 177.73351621197776,
+        "y": 2,
+        "name": "cow"
+      }
+    ],
+    "target_spawn_offset": {
+      "dx": 0,
+      "dz": -7
+    },
+    "n_targets_spawned": 1,
+    "natural_mobs_cleared": false,
+    "vegetation_cleared": false,
+    "spawn_target_distance": 7.0,
+    "natural_target_closer": false,
+    "peaceful_sent": true,
+    "peaceful_ok": true,
+    "spawn_underground": false,
+    "underground_rerolls": 1,
+    "can_see_sky": true
+  },
+  "start_state": {
+    "biome_id": 2,
+    "biome_lfnav": "desert",
+    "biome_vanilla_1_11": "desert",
+    "sun_brightness": 0.9651006460189819,
+    "time": "day",
+    "is_raining": false,
+    "light_level": 15.0,
+    "creatures_in_view": [],
+    "blocks_in_view": [
+      {
+        "name": "sand",
+        "distance": 4.2
+      }
+    ],
+    "water": {
+      "voxel_radius": 5,
+      "nearest": null,
+      "within_10": false
+    },
+    "sr_a": false,
+    "missing": [
+      "target",
+      "near:water"
+    ]
+  },
+  "mp5": {
+    "task_file": "/scratch/jl16678/mp5_runs/creative16/oracle_llm/4-3/39/task/creative/4-3.json",
+    "task_kind": "creative",
+    "seed": 39,
+    "success": null,
+    "outcome": "death",
+    "steps": 248,
+    "elapsed_s": 106.15307593345642,
+    "self_reported_steps": null,
+    "failure_category": "death",
+    "llm_counts": {
+      "planner_call": 1,
+      "perception_call": 21,
+      "action": 1,
+      "patroller": 1,
+      "subgoal": 1
+    },
+    "inventory": {}
+  },
+  "sr_a": false,
+  "sr_b": false,
+  "false_stop": false,
+  "timeout": false,
+  "path_length": 25.119312286376953,
+  "spl": 0.0,
+  "missing": [
+    "not_stopped"
+  ],
+  "reason": "still_running",
+  "distance_blocks": null,
+  "steps": 248,
+  "outcome": "death",
+  "initial_target_distance": 6.558984756469727,
+  "difficulty_unmet": false,
+  "target_never_seen": true,
+  "first_met_step": null,
+  "met_steps": [],
+  "missing_steps": {
+    "target": 247,
+    "near:water": 247
+  },
+  "timeline": [
+    {
+      "step": 100,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 15.0,
+      "biome_id": 2,
+      "pos": [
+        -433.8,
+        64.0,
+        42.5
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 200,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 15.0,
+      "biome_id": 2,
+      "pos": [
+        -421.6,
+        63.0,
+        42.5
+      ],
+      "sr_a": false
+    }
+  ],
+  "judge_s": 3.3,
+  "judged_steps": 247,
+  "category": "E",
+  "death_cause": "was pricked to death",
+  "elapsed_s": 218.6
+}

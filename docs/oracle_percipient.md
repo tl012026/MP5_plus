@@ -47,3 +47,7 @@ Every `perception_call` event now has a `gt` field, for MineLLM and GPT vision r
 - The 70° field of view is lfnav's uncalibrated default. The in-frame test is exact only while the agent looks level.
 - Biome ids other than 1 and 4 come from the vanilla table and have not been checked against MineDojo. Desert (2) matters for tasks 2-3, 3-3 and 4-3.
 - The oracle does not set up the environment. The creative task files (for example `tasks/creative/3-4.json`) only describe the task, so night, rain or desert conditions must be configured per task (lfnav's task specs have them) before results can be compared with Table 3.
+
+## Results
+
+creative16-v3, 16 tasks × 5 seeds: [`result/creative16_oracle_llm/`](../result/creative16_oracle_llm/README.md).
