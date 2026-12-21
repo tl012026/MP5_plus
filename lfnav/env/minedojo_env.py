@@ -108,10 +108,15 @@ def lidar_plan(cfg: dict) -> dict:
             f"aligned rays {len(aligned)} do not match the {n_h}x{n_w} patch grid with subrays={n_sub}"
         )
     wide, wide_lfnav = wide_lidar_rays(cfg) if cfg.get("wide_lidar", True) else ([], [])
+    # Optional rays for another agent (MP5's own lidar grid), appended after lfnav's rays.
+    # convert_rays reads only the aligned and wide spans, so these change nothing for lfnav.
+    extra = [tuple(float(v) for v in ray) for ray in (cfg.get("extra_lidar_rays") or [])]
+    n_lfnav = len(aligned) + len(wide)
     return {
-        "lidar_rays": aligned + wide,
+        "lidar_rays": aligned + wide + extra,
         "aligned": (0, len(aligned)),
-        "wide": (len(aligned), len(aligned) + len(wide)),
+        "wide": (len(aligned), n_lfnav),
+        "extra": (n_lfnav, n_lfnav + len(extra)),
         "rows_cols": cells,
         "wide_angles_deg": wide_lfnav,
         "subrays": n_sub,

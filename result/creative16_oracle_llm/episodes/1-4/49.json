@@ -1,0 +1,516 @@
+{
+  "task": "1-4",
+  "difficulty": "easy",
+  "seed": 49,
+  "policy": "mp5-oracle-active",
+  "find_mode": "llm",
+  "max_steps": 3000,
+  "protocol": "creative16-v3",
+  "initial_metrics": {
+    "world_seed": 49,
+    "reroll_count": 0,
+    "difficulty_unmet": false,
+    "initial_target_visible": false,
+    "initial_target_distance": 6.6395955085754395,
+    "initial_target_distance_rays": 6.6395955085754395,
+    "initial_distance_beyond_range": false,
+    "_numeric_initial_distance": 6.6395955085754395,
+    "spawn_failed": false,
+    "spawn_attempts": 1,
+    "spawn_offsets": [
+      {
+        "dx": -7,
+        "dy": 2,
+        "dz": 1,
+        "radius": 7.402792177927527,
+        "bearing_deg": 78.94030376873951,
+        "y": 2,
+        "name": "pig"
+      }
+    ],
+    "target_spawn_offset": {
+      "dx": -7,
+      "dz": 1
+    },
+    "n_targets_spawned": 1,
+    "natural_mobs_cleared": false,
+    "vegetation_cleared": false,
+    "spawn_target_distance": 7.0710678118654755,
+    "natural_target_closer": false,
+    "peaceful_sent": true,
+    "peaceful_ok": true,
+    "spawn_underground": false,
+    "underground_rerolls": 0,
+    "can_see_sky": true
+  },
+  "start_state": {
+    "biome_id": 1,
+    "biome_lfnav": "plains",
+    "biome_vanilla_1_11": "plains",
+    "sun_brightness": 0.9662194848060608,
+    "time": "day",
+    "is_raining": false,
+    "light_level": 15.0,
+    "creatures_in_view": [
+      {
+        "name": "cow",
+        "distance": 22.3
+      }
+    ],
+    "blocks_in_view": [
+      {
+        "name": "grass",
+        "distance": 2.7
+      },
+      {
+        "name": "grass block",
+        "distance": 4.2
+      }
+    ],
+    "water": {
+      "voxel_radius": 5,
+      "nearest": null,
+      "within_10": false
+    },
+    "sr_a": false,
+    "missing": [
+      "target"
+    ]
+  },
+  "mp5": {
+    "task_file": "/scratch/jl16678/mp5_runs/creative16/oracle_llm/1-4/49/task/creative/1-4.json",
+    "task_kind": "creative",
+    "seed": 49,
+    "success": null,
+    "outcome": "timeout",
+    "steps": 3001,
+    "elapsed_s": 810.1306412220001,
+    "self_reported_steps": null,
+    "failure_category": "timeout_in_find",
+    "llm_counts": {
+      "planner_call": 1,
+      "perception_call": 81,
+      "action": 1,
+      "patroller": 1,
+      "subgoal": 1
+    },
+    "inventory": {}
+  },
+  "sr_a": false,
+  "sr_b": false,
+  "false_stop": false,
+  "timeout": true,
+  "path_length": 255.59167172492818,
+  "spl": 0.0,
+  "missing": [
+    "not_stopped"
+  ],
+  "reason": "timeout",
+  "distance_blocks": null,
+  "steps": 3001,
+  "outcome": "timeout",
+  "initial_target_distance": 6.6395955085754395,
+  "difficulty_unmet": false,
+  "target_never_seen": true,
+  "first_met_step": null,
+  "met_steps": [],
+  "missing_steps": {
+    "target": 3000
+  },
+  "timeline": [
+    {
+      "step": 100,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 15.0,
+      "biome_id": 1,
+      "pos": [
+        186.5,
+        69.0,
+        244.5
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 200,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 15.0,
+      "biome_id": 1,
+      "pos": [
+        195.2,
+        70.0,
+        244.5
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 300,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 15.0,
+      "biome_id": 1,
+      "pos": [
+        208.7,
+        70.0,
+        244.5
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 400,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 15.0,
+      "biome_id": 1,
+      "pos": [
+        218.9,
+        70.0,
+        244.5
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 500,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 15.0,
+      "biome_id": 1,
+      "pos": [
+        227.8,
+        71.8,
+        244.5
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 600,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 12.0,
+      "biome_id": 1,
+      "pos": [
+        237.2,
+        69.1,
+        244.5
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 700,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 0.0,
+      "biome_id": 1,
+      "pos": [
+        242.7,
+        70.2,
+        244.5
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 800,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 0.0,
+      "biome_id": 1,
+      "pos": [
+        243.7,
+        70.0,
+        244.5
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 900,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 0.0,
+      "biome_id": 1,
+      "pos": [
+        244.7,
+        70.0,
+        244.5
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 1000,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 0.0,
+      "biome_id": 1,
+      "pos": [
+        245.5,
+        71.0,
+        244.5
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 1100,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 0.0,
+      "biome_id": 1,
+      "pos": [
+        247.7,
+        72.0,
+        244.5
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 1200,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 15.0,
+      "biome_id": 1,
+      "pos": [
+        252.7,
+        74.8,
+        244.5
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 1300,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 15.0,
+      "biome_id": 1,
+      "pos": [
+        261.4,
+        75.0,
+        244.5
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 1400,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 15.0,
+      "biome_id": 1,
+      "pos": [
+        274.3,
+        75.0,
+        244.5
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 1500,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 15.0,
+      "biome_id": 1,
+      "pos": [
+        282.6,
+        75.8,
+        244.7
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 1600,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 15.0,
+      "biome_id": 1,
+      "pos": [
+        290.9,
+        76.0,
+        248.1
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 1700,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 15.0,
+      "biome_id": 1,
+      "pos": [
+        297.4,
+        78.2,
+        248.1
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 1800,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 15.0,
+      "biome_id": 1,
+      "pos": [
+        306.4,
+        78.0,
+        248.1
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 1900,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 15.0,
+      "biome_id": 1,
+      "pos": [
+        319.0,
+        78.0,
+        248.1
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 2000,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 15.0,
+      "biome_id": 1,
+      "pos": [
+        329.1,
+        78.1,
+        248.1
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 2100,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 15.0,
+      "biome_id": 1,
+      "pos": [
+        340.3,
+        77.0,
+        248.1
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 2200,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 15.0,
+      "biome_id": 1,
+      "pos": [
+        348.9,
+        77.0,
+        248.1
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 2300,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 15.0,
+      "biome_id": 1,
+      "pos": [
+        361.7,
+        75.0,
+        248.1
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 2400,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 15.0,
+      "biome_id": 1,
+      "pos": [
+        373.0,
+        72.5,
+        248.1
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 2500,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 15.0,
+      "biome_id": 1,
+      "pos": [
+        383.8,
+        69.0,
+        248.1
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 2600,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 15.0,
+      "biome_id": 1,
+      "pos": [
+        393.3,
+        66.0,
+        248.1
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 2700,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 15.0,
+      "biome_id": 1,
+      "pos": [
+        405.2,
+        63.0,
+        248.1
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 2800,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 0.0,
+      "biome_id": 1,
+      "pos": [
+        410.4,
+        63.0,
+        248.7
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 2900,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 15.0,
+      "biome_id": 1,
+      "pos": [
+        417.1,
+        65.2,
+        247.8
+      ],
+      "sr_a": false
+    },
+    {
+      "step": 3000,
+      "sun_brightness": 1.0,
+      "is_raining": false,
+      "light_level": 0.0,
+      "biome_id": 1,
+      "pos": [
+        424.7,
+        64.0,
+        247.8
+      ],
+      "sr_a": false
+    }
+  ],
+  "judge_s": 48.4,
+  "judged_steps": 3000,
+  "category": "D",
+  "elapsed_s": 863.0
+}

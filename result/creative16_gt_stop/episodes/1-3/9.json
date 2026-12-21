@@ -1,0 +1,130 @@
+{
+  "task": "1-3",
+  "difficulty": "easy",
+  "seed": 9,
+  "policy": "mp5-gt",
+  "find_mode": "gt",
+  "max_steps": 3000,
+  "protocol": "creative16-v3",
+  "initial_metrics": {
+    "world_seed": 9,
+    "reroll_count": 0,
+    "difficulty_unmet": false,
+    "initial_target_visible": false,
+    "initial_target_distance": 4.550000190734863,
+    "initial_target_distance_rays": 4.550000190734863,
+    "initial_distance_beyond_range": false,
+    "_numeric_initial_distance": 4.550000190734863,
+    "spawn_failed": false,
+    "spawn_attempts": 1,
+    "spawn_offsets": [
+      {
+        "dx": 5,
+        "dy": 2,
+        "dz": 0,
+        "radius": 4.785156363392565,
+        "bearing_deg": -93.80303942054996,
+        "y": 2,
+        "name": "cow"
+      }
+    ],
+    "target_spawn_offset": {
+      "dx": 5,
+      "dz": 0
+    },
+    "n_targets_spawned": 1,
+    "natural_mobs_cleared": false,
+    "vegetation_cleared": false,
+    "spawn_target_distance": 5.0,
+    "natural_target_closer": false,
+    "peaceful_sent": true,
+    "peaceful_ok": true,
+    "spawn_underground": false,
+    "underground_rerolls": 0,
+    "can_see_sky": true
+  },
+  "start_state": {
+    "biome_id": 1,
+    "biome_lfnav": "plains",
+    "biome_vanilla_1_11": "plains",
+    "sun_brightness": 0.9662194848060608,
+    "time": "day",
+    "is_raining": false,
+    "light_level": 15.0,
+    "creatures_in_view": [
+      {
+        "name": "squid",
+        "distance": 49.0
+      }
+    ],
+    "blocks_in_view": [
+      {
+        "name": "grass",
+        "distance": 2.2
+      },
+      {
+        "name": "grass block",
+        "distance": 4.2
+      }
+    ],
+    "water": {
+      "voxel_radius": 5,
+      "nearest": null,
+      "within_10": false
+    },
+    "sr_a": false,
+    "missing": [
+      "target"
+    ]
+  },
+  "mp5": {
+    "task": "Find a cow",
+    "target": "cow",
+    "seed": 9,
+    "find_mode": "gt",
+    "outcome": "self_reported",
+    "steps": 0,
+    "self_reported_steps": 0,
+    "find_calls": 0,
+    "stop_reason": "sr_a",
+    "elapsed_s": 0.7081482410430908
+  },
+  "sr_a": true,
+  "sr_b": false,
+  "false_stop": false,
+  "timeout": false,
+  "path_length": 0.0,
+  "spl": 0.0,
+  "missing": [],
+  "reason": "conditions_hold_but_too_far",
+  "distance_blocks": 4.550966262817383,
+  "steps": 0,
+  "outcome": "self_reported",
+  "initial_target_distance": 4.550000190734863,
+  "difficulty_unmet": false,
+  "target_never_seen": false,
+  "first_met_step": 0,
+  "met_steps": [
+    0
+  ],
+  "missing_steps": {},
+  "timeline": [
+    {
+      "step": 0,
+      "sun_brightness": 0.9688295722007751,
+      "is_raining": false,
+      "light_level": 15.0,
+      "biome_id": 1,
+      "pos": [
+        -99.5,
+        64.0,
+        240.5
+      ],
+      "sr_a": true
+    }
+  ],
+  "judge_s": 0.0,
+  "judged_steps": 1,
+  "category": "A",
+  "elapsed_s": 58.5
+}

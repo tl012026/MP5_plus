@@ -1,0 +1,132 @@
+{
+  "task": "3-4",
+  "difficulty": "easy",
+  "seed": 49,
+  "policy": "mp5-gt",
+  "find_mode": "gt",
+  "max_steps": 3000,
+  "protocol": "creative16-v3",
+  "initial_metrics": {
+    "world_seed": 49,
+    "reroll_count": 0,
+    "difficulty_unmet": false,
+    "initial_target_visible": true,
+    "initial_target_distance": 5.096376895904541,
+    "initial_target_distance_rays": 5.096376895904541,
+    "initial_distance_beyond_range": false,
+    "_numeric_initial_distance": 5.096376895904541,
+    "spawn_failed": false,
+    "spawn_attempts": 1,
+    "spawn_offsets": [
+      {
+        "dx": 4,
+        "dy": 2,
+        "dz": 4,
+        "radius": 5.5401830004276515,
+        "bearing_deg": -43.70269406872231,
+        "y": 2,
+        "name": "pig"
+      }
+    ],
+    "target_spawn_offset": {
+      "dx": 4,
+      "dz": 4
+    },
+    "n_targets_spawned": 1,
+    "natural_mobs_cleared": false,
+    "vegetation_cleared": false,
+    "spawn_target_distance": 5.656854249492381,
+    "natural_target_closer": false,
+    "peaceful_sent": true,
+    "peaceful_ok": true,
+    "spawn_underground": false,
+    "underground_rerolls": 0,
+    "can_see_sky": true
+  },
+  "start_state": {
+    "biome_id": 1,
+    "biome_lfnav": "plains",
+    "biome_vanilla_1_11": "plains",
+    "sun_brightness": 0.0,
+    "time": "night",
+    "is_raining": true,
+    "light_level": 15.0,
+    "creatures_in_view": [
+      {
+        "name": "pig",
+        "distance": 5.1
+      },
+      {
+        "name": "cow",
+        "distance": 22.4
+      }
+    ],
+    "blocks_in_view": [
+      {
+        "name": "grass",
+        "distance": 2.7
+      },
+      {
+        "name": "grass block",
+        "distance": 4.2
+      }
+    ],
+    "water": {
+      "voxel_radius": 5,
+      "nearest": null,
+      "within_10": false
+    },
+    "sr_a": true,
+    "missing": []
+  },
+  "mp5": {
+    "task": "Find a pig during the night time, the weather is rainyday",
+    "target": "pig",
+    "seed": 49,
+    "find_mode": "gt",
+    "outcome": "self_reported",
+    "steps": 0,
+    "self_reported_steps": 0,
+    "find_calls": 0,
+    "stop_reason": "sr_a",
+    "elapsed_s": 0.7281520366668701
+  },
+  "sr_a": true,
+  "sr_b": false,
+  "false_stop": false,
+  "timeout": false,
+  "path_length": 0.0,
+  "spl": 0.0,
+  "missing": [],
+  "reason": "conditions_hold_but_too_far",
+  "distance_blocks": 5.096630096435547,
+  "steps": 0,
+  "outcome": "self_reported",
+  "initial_target_distance": 5.096376895904541,
+  "difficulty_unmet": false,
+  "target_never_seen": false,
+  "first_met_step": 0,
+  "met_steps": [
+    0
+  ],
+  "missing_steps": {},
+  "timeline": [
+    {
+      "step": 0,
+      "sun_brightness": 0.0,
+      "is_raining": true,
+      "light_level": 15.0,
+      "biome_id": 1,
+      "pos": [
+        176.5,
+        69.0,
+        244.5
+      ],
+      "sr_a": true
+    }
+  ],
+  "judge_s": 0.0,
+  "judged_steps": 1,
+  "category": "A",
+  "elapsed_s": 56.9
+}
