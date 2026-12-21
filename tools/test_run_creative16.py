@@ -120,6 +120,17 @@ class CategoryTest(unittest.TestCase):
         rows = report.turn_rows([rec(-90, "A"), rec(-130, "D"), rec(0, "D"), rec(90, "A"), {"category": "A"}])
         self.assertEqual([(r["episodes"], r["A"]) for r in rows], [(2, 1), (2, 1)])
 
+    def test_ablation_buckets_and_pairing(self):
+        import creative16_ablation as ab
+        rec = lambda t, s, cat, steps: {"task": t, "seed": s, "category": cat, "steps": steps}
+        self.assertEqual([ab.bucket(rec("1-3", 9, "A", n)) for n in (0, 1, 4, 5)], ["0", "1-4", "1-4", ">4"])
+        self.assertIsNone(ab.bucket(rec("1-3", 9, "D", 3001)))
+        stock = {("1-3", 9): rec("1-3", 9, "D", 3001), ("1-4", 9): rec("1-4", 9, "A", 0), ("1-1", 9): rec("1-1", 9, "A", 0)}
+        abl = {("1-3", 9): rec("1-3", 9, "A", 2), ("1-4", 9): rec("1-4", 9, "A", 0), ("1-1", 9): rec("1-1", 9, "A", 0)}
+        keys, table, changed = ab.paired(stock, abl, ab.GROUPS["animal (cow/pig, 4-3 excluded)"])
+        self.assertEqual((len(keys), table[("D", "A")], table[("A", "A")]), (2, 1, 1))
+        self.assertEqual(changed, [("1-3", 9, "D", "A", 3001, 2)])
+
     def test_never_met(self):
         rec = {"first_met_step": None, "judged_steps": 3, "missing_steps": {"target": 3, "time:night": 2}}
         self.assertEqual(report.never_met(rec), "target")

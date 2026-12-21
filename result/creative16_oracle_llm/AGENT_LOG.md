@@ -18,7 +18,7 @@ Appendix to the Track A results in [`README.md`](README.md). It covers this trac
 | Question | Proposed running MP5 with perfect perception after a teammate found that MineLLM answers almost the same for every frame. | — |
 | Design | Set the protocol: creative16-v3 scenes only; easy difficulty; seeds 9/19/29/39/49; peaceful difficulty; 3,000 steps; no change to movement settings. Planned the A–E categories and the no-LLM `gt_stop` reference with the chat session. Required a written plan before any code change. **[TODO: other design choices]** | Proposed the hookup plan and the per-step judge for approval. |
 | Scoring | Decided that a death is a failure (E) and is never rerun, and that only API or infrastructure failures may be rerun. Asked why timeouts pass under the paper's rule, which led to reporting "target found" alongside it. | Implemented the scoring. |
-| Code | Reviewed every change before it was kept. **[TODO: parts you wrote yourself]** | Wrote the oracle Percipient, the creative16 hookup, the report scripts, the start-up ablation and the 37 offline tests. |
+| Code | Reviewed every change before it was kept. **[TODO: parts you wrote yourself]** | Wrote the oracle Percipient, the creative16 hookup, the report scripts, the start-up ablation and the 38 offline tests. |
 | Runs | Chose the run configuration. Rotated the OpenRouter key and stored it on the cluster themselves. Decided how to resume the interrupted run. | Launched and monitored the jobs and read their logs. |
 | Analysis | Had the branch reviewed by the context-free session. Decided which review findings to accept. Withdrew the level comparison. Asked for the start-up ablation. | Computed the tables and ran the checks in §3. Drafted the README and this log. |
 
@@ -60,7 +60,7 @@ Infrastructure problems the agent diagnosed correctly:
 7. **The desert.** All 15 x-3 start frames show a sand desert, which confirms biome id 2.
 8. **Night frames.** The 12 night stop frames are dark (median luminance 31/255, against 109 for day stop frames). The pig or tree is plainly visible in every distinct one inspected (7 trajectories).
 9. **The oracle on real frames** (probe in `docs/oracle_percipient.md`). Pigs reported 19–38 blocks away were visible; biome ids 1 and 4 were confirmed.
-10. **Unit tests.** 37 offline tests pass (17 oracle, 7 hookup, 13 breakdown). *Limit:* the agent wrote them, so they show that the code does what the agent intended, not that the intention is right (F3).
+10. **Unit tests.** 38 offline tests pass (17 oracle, 8 hookup and ablation, 13 breakdown). *Limit:* the agent wrote them, so they show that the code does what the agent intended, not that the intention is right (F3).
 11. **The independent review** found F6 and F7, which every earlier check had missed.
 
 **Not verified:** whether the start-up turn *causes* the failures (the look-around run tests this), and the 70° field of view the oracle assumes.
