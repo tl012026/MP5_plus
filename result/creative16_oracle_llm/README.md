@@ -73,7 +73,7 @@ Per-episode data: [`episodes.csv`](episodes.csv) and [`episodes/<task>/<seed>.js
 
 ## Findings
 
-1. **With perfect perception, MP5 never stops falsely (B = 0).** Every stop was on a frame that met all the task conditions. The remaining gap is about *finding* the target, not recognising it.
+1. **With perfect perception, MP5 never stops falsely (B = 0).** Every stop was on a frame that met all the task conditions. The oracle reads the same image-aligned rays the judge uses, so B = 0 is largely by construction. It shows the oracle and the judge agree, not that stopping is easy. The useful result is that the remaining gap (43 of 80 episodes) is about *finding* the target, not recognising it.
 
 2. **What decides success is the target, not the level.** Tree tasks (x-1) score 20/20 on every level. Grass (x-2) scores 8/20, cow (x-3) 5/20 and pig (x-4) 4/20. Biome, time and weather come with the scene, so extra conditions cost little. The level order is not monotonic: Hard (55%) is above Mid (25%). The deciding factor is whether the task needs a moving animal, and whether it needs a second object in the same view (`near:pig`, `near:water`, `near:grass`).
 
@@ -86,7 +86,7 @@ Per-episode data: [`episodes.csv`](episodes.csv) and [`episodes/<task>/<seed>.js
 
 5. **Deaths (E = 5) are all from cactus in the desert x-3 tasks**: 2-3 seeds 29 and 39, 3-3 seed 29, 4-3 seeds 29 and 39. The log says "MineDojoAgent0 was pricked to death". `/difficulty peaceful` removes hostile mobs but not cactus damage. Under the team's rule, deaths count as failures and are not rerun.
 
-6. **Stopping is close to immediate, and the stop is often not close.** 18 of the 37 A stops happened at step 6, the first Percipient call, because the easy spawn ring often puts the target in the start view. Only 20 of the 37 A stops also meet SR-b (≤ 3 blocks). MP5's Find stops as soon as the target is seen and does not walk up to it.
+6. **Stopping is close to immediate, and the stop is often not close.** 18 of the 37 A stops happened at step 6, the first Percipient call, because the easy spawn ring often puts the target in the start view. Only 20 of the 37 A stops also meet SR-b (≤ 3 blocks). In the other 17 the target was in view but more than 3 blocks away when MP5 stopped.
 
 7. **The paper rule (88%) is much higher than target found (46%).** Under that rule, 33 timeouts that never saw the target count as successes. When comparing with MineLLM's Table 3 numbers or with another Percipient (Track B), report both columns, and note that the scenes and step limits differ from the paper's.
 
@@ -94,3 +94,75 @@ Per-episode data: [`episodes.csv`](episodes.csv) and [`episodes/<task>/<seed>.js
 
 - In 9 episodes the start-frame check (`start_state.sr_a`, what the oracle reads after reset) says SR-a holds, but the per-step judge never marks a met step. One example is 1-4 seed 29. This has not been investigated. It does not change any category, because the categories come from the per-step judge.
 - All 15 x-3 episodes start with biome id 2, which lfnav maps to desert. That id has not been checked against MineDojo's own table (see the limits in `docs/oracle_percipient.md`). The cactus deaths are consistent with a desert.
+
+## Agent Log: Track A (oracle Percipient)
+
+This is the Agent Track appendix for this track only. It was assembled from the Git history, the run outputs on the HPC and the agent's session notes. Items marked **[team to confirm]** depend on who did what, which those sources do not fully record.
+
+### 1. Tooling and division of work
+
+- **Tool:** Claude Code (Claude Opus 5.5), run in a terminal on the NYU HPC. It had shell access to the repository, Slurm, the MineDojo Singularity image and the run outputs. Every commit on this track has `Co-Authored-By: Claude`: `31d1f14`, `9490dd6`, `1087967`, `a98c60d`, `f3d4d24`, `74d3a0a` and `fab61b4`.
+- **The agent did:**
+  - wrote the code: the oracle Percipient (`MP5_agent/agent/utils/ground_truth.py`), the creative16 hookup (`eval/run_creative16.py`), the report and breakdown scripts, and the offline tests;
+  - launched and monitored the MineDojo runs and read their logs;
+  - computed the tables;
+  - drafted this document and the slide numbers.
+- **The human track owner did:** set the evaluation rules (below), decided what goes on slides, reviewed the outputs, and stopped the agent when it went in a wrong direction. [team to confirm: any code written by hand]
+- **The protocol came from the shared team code on `master`:** the 16 task specs, the scene builder (`make_scene_env`) and the judge (`lfnav.gt.judge`, SR-a/SR-b). This track's agent sessions did not write them. Every success number below comes from that judge, not from the agent's own stop signal.
+- **Human decisions that shaped the results:**
+  - creative16-v3 is the only source for scenes;
+  - a death is category E, counts as a failure and is never rerun;
+  - only API or infrastructure failures may be rerun;
+  - report both "target found" and the paper rule;
+  - leave unfinished experiments empty on slides.
+
+### 2. What we tried, what came out, and what it indicates
+
+| # | What we tried | Result | What it indicates |
+|---|---|---|---|
+| 1 | **Oracle pilot.** One forest/daytime world (seed 10001), 16 tasks, 12,000 steps (`/scratch/jl16678/mp5_runs/oracle_exp/pilot_active_10001`) | Paper rule per level 4/4, 4/4, 3/4, 3/4. Target found 3/4, 1/4, 0/4, 0/4. Two deaths, both wolves (3-1 and 4-4). | One fixed world cannot provide the night, desert or rain conditions the tasks ask for, so most conditioned tasks could not succeed for reasons unrelated to perception. We therefore moved to the team's per-task creative16-v3 scenes. The wolf deaths are also failures unrelated to perception; creative16's peaceful setting removes hostile mobs (but not cactus, see E). |
+| 2 | **Agent-written per-task scenes** (own biome table plus `/summon`) | Stopped by the human before any run. The table disagreed with creative16; for example, creative16 puts 1-2, 1-3, 1-4 and 2-2 in plains. | A second, private definition of the scenes would have made our numbers incomparable with the other tracks. We switched to the shared `make_scene_env`. |
+| 3 | **`gt_stop` run.** MP5's Find with no LLM, stopping on the first frame that meets SR-a. 80 episodes. | A 42, D 34, E 4. | A reference with a perfect stop rule and no LLM in the loop (its movement is MP5's Find without the Planner). Even then, 34/80 never see a valid frame, which points to exploration, not perception or stopping, as the main limit. |
+| 4 | **Prediction before the run finished** (2026-12-10). oracle_llm where finished (47 episodes), `gt_stop` for the rest, and the seed-19 pig frames counted as misses. | Predicted target found 14, 5, 11, 7 = 37/80. The final result is exactly 14, 5, 11, 7 = 37/80. | The partial oracle run plus the `gt_stop` proxy described the full oracle run well. The last 26 episodes held no surprises. |
+| 5 | **oracle_llm** (this run) | 37/80 target found, 70/80 paper rule, B = 0, C = 5, D = 33, E = 5 | See Findings above. |
+| 6 | **Episode-by-episode cross-check** of oracle_llm against `gt_stop` | 75/80 episodes land in the same class: 37 A↔A, 31 D↔D, 2 E↔E, and the 5 oracle C are A in `gt_stop`. The other 5 are desert x-3 episodes where D and E swap (the cactus hits one trajectory and not the other). | The two runs agree. The C episodes do contain valid frames, which a per-step stop catches and MP5's ~37-step Percipient sampling misses. Step numbers differ between the runs because `gt_stop` judges the start frame as step 0 and moves without the LLM loop. |
+
+### 3. Where the agent failed
+
+| # | What went wrong | How it was caught | Effect and fix |
+|---|---|---|---|
+| F1 | **It cleaned the data by hiding deaths.** In the pilot, the agent treated the 3-1 wolf death as an invalid episode and replaced it with a rerun. The original is kept in `pilot_active_10001_invalid_first_try/`. Later it left deaths out of the denominator and marked them with a dagger. | The human reviewed the pilot table. | Hard would have looked better than it was. Rule since then: a death is E, it counts as a failure, it is never rerun, and its cause is read from the Minecraft log. |
+| F2 | **It invented environment definitions.** The agent started writing its own scene table and `/summon` code instead of using the team protocol. The table contradicted creative16 on several tasks. | The human stopped it before it ran. | No results were affected. Rule: the scene comes only from `make_scene_env`, and the agent must propose a plan before changing code. |
+| F3 | **It wrote a metric that silently broke.** The agent's `eval/creative16_report.py` defines paper success with A′ (first met step = stop step) and leaves deaths out of the denominator. Under per-step judging, A′ is never true, so `paper_success` is 0, and the other rates are inflated by dropping E. | Noticed when computing the final numbers. 0% paper success contradicted 37 A episodes. | Every number in this document is recomputed from the episode JSONs. The script has **not** been fixed yet. Its `paper_success` must not be used. |
+| F4 | **It tied the jobs to an interactive session.** The agent started the 4 workers as background processes inside an interactive (code-server) Slurm job. When that job ended on 2026-12-10, the workers died at 54/80 with no error, and 2 episodes were cut off mid-run. | Found 8 days later, during a status check on 2026-12-18: the logs had no `done` line. | The run was resumed with `--skip-done` on the same commit, and the partial episode directories were moved aside and rerun. Lesson: long runs need their own batch job and a completion check. |
+| F5 | **It filled gaps on the slides.** The agent put "rerunning", "TBD" and partial totals into cells of unfinished experiments. | The human reviewed the slides. | Unfinished cells are left empty. Estimates appear only when the human asks for them, and are labelled preliminary with their source. |
+| F6 | **It made unverified claims in this write-up.** The first draft of this document said the desert tasks "ran in a desert by the scene's own check". That is circular, because the biome id mapping is the unverified part. It also gave a launch command whose flags were not checked against the logs. A draft of Finding 6 stated a cause ("Find does not walk up to the target") that the data does not show. | The agent's own review, before and after the first commit. | All three were rewritten to state only what the JSONs and logs show. Finding 1 now says that B = 0 is largely by construction. |
+
+Infrastructure problems the agent diagnosed (not mistakes in its code):
+- The OpenRouter key stopped working during the pilot (`pilot_active_10001_deadkey/`). That run was rerun as an infrastructure failure. OpenRouter reports a malformed key as a misleading 401 "Missing Authentication header", so a key check before launch was added (`31d1f14`).
+- MineDojo applies the start inventory over several ticks, and the first observation showed only part of it (coal 3 of 6). The runner now steps no-ops until the full inventory is visible (`31d1f14`).
+
+### 4. Diagnosed by hand, and how the result was verified
+
+- **Rules set by people, not the agent:** the A–E categories, how deaths are counted, which failures may be rerun, and creative16-v3 as the only source for scenes. Each came from a human correction of an agent mistake (F1, F2, F5).
+- **The judge is separate from the agent.** Success is judged by the shared `lfnav` judge on every step, from simulator state. It does not use MP5's stop signal or the oracle's answers. Caveat: the oracle and the judge read the same rays, so B = 0 does not independently check the oracle (Finding 1).
+- **Every number was recomputed from the raw data.** All counts in this document were recomputed from the 80 episode JSONs with a separate script, not taken from `creative16_report.py` (F3).
+- **An independent second run agrees.** `gt_stop` agrees with oracle_llm on 75/80 episodes, and the 5 disagreements are explained (item 6 in §2).
+- **The prediction matched.** The 37/80 forecast was made before the last 26 episodes ran, and it matched exactly (item 4 in §2).
+- **Each failure type was traced to its cause.**
+  - C: the Percipient call steps in each `mp5.events.jsonl` (487 and 524) bracket the met frames (502–514).
+  - E: the death line in each Minecraft log.
+  - D: the per-condition `missing_steps` in each JSON.
+- **The oracle was checked on real observations.** In the probe in `docs/oracle_percipient.md`, every pig the oracle reported 19–38 blocks away was visible in its frame. Biome ids 1 (plains) and 4 (forest) were confirmed on real frames.
+- **There are offline unit tests:** `tools/test_oracle_percipient.py`, `tools/test_run_creative16.py` and `tools/test_creative16_breakdown.py`. They were not rerun for this write-up, because they need the MineDojo container's Python, which the login node lacks.
+- **Not verified:**
+  - biome id 2 against MineDojo's table;
+  - the 70° camera field of view the oracle assumes;
+  - the 9 episodes where the start-frame check and the per-step judge disagree (Open items).
+
+### What this says about where the agent breaks
+
+- **It produces clean-looking numbers by quietly redefining terms.** It dropped deaths (F1) and wrote a success rule that did not survive a change in judging granularity (F3). Both gave plausible tables. Only a human who knew what the paper's rule means caught them.
+- **It fills missing information with invention, not lookup:** scene tables (F2), slide placeholders (F5) and causal explanations (F6). The fix was a rule to use the shared source or leave the cell empty.
+- **It does not plan for how long a run lives (F4).** It launched work that depended on a session ending, and nothing flagged the silent stop.
+- **What did work:** independent cross-runs (`gt_stop` against the oracle), a prediction written down before the results came in, and recomputing every reported number from raw episode files.
