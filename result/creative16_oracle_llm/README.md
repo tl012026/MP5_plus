@@ -133,7 +133,7 @@ This is the Agent Track appendix for this track only. It was assembled from the 
   - wrote the code: the oracle Percipient (`MP5_agent/agent/utils/ground_truth.py`), the creative16 hookup (`eval/run_creative16.py`), the report and breakdown scripts, and the offline tests;
   - launched and monitored the MineDojo runs and read their logs;
   - computed the tables;
-  - drafted this document and the slide numbers.
+  - drafted this document.
 - **The human track owner did** (dated from the session transcripts):
   - **Proposed the experiment.** On 2026-12-08, after a teammate found that MineLLM gives nearly the same answer for every frame, the owner proposed a parallel control run with perfect perception. That became Track A.
   - **Owned the MineDojo environment.** The owner was the team's environment owner ("C"). On 2026-12-01 they asked for an end-to-end check of the MineDojo setup and for it to be documented with logs. The checks were run by the agent.
@@ -142,15 +142,14 @@ This is the Agent Track appendix for this track only. It was assembled from the 
   - **Chose the run configuration:** all 5 seeds and 3,000 steps (2026-12-10 05:50).
   - **Set the scoring rules.** The owner asked why timeouts did not count under the paper's rule, which led to reporting the paper rule next to target found. They also asked for the target-found formula. They decided that a death is a failure (2026-12-10 16:14).
   - **Handled credentials and accounts.** The owner rotated the OpenRouter key, bought new credit and stored the key on the cluster themselves, so the key never passed through the agent again. They also set up the W&B login.
-  - **Directed the runs:** they asked for the resume of the stopped run on 2026-12-18, and decided what goes on the slides and in the script, including the one-line note that the scenes differ from the paper's. They also wrote the team's summary paragraph, which the agent reviewed.
+  - **Directed the runs:** they asked for the resume of the stopped run on 2026-12-18,. They also wrote the team's summary paragraph, which the agent reviewed.
   - **Code:** the transcripts show no code written by hand on this track. Every code change was made by the agent, through its edit tools or scripts it ran in the shell, and was reviewed by the owner. Hand edits made outside Claude Code would not appear in these records.
 - **The protocol came from the shared team code on `master`:** the 16 task specs, the scene builder (`make_scene_env`) and the judge (`lfnav.gt.judge`, SR-a/SR-b). This track's agent sessions did not write them. Every success number below comes from that judge, not from the agent's own stop signal.
 - **Human decisions that shaped the results:**
   - creative16-v3 is the only source for scenes;
   - a death is category E, counts as a failure and is never rerun;
   - only API or infrastructure failures may be rerun;
-  - report both "target found" and the paper rule;
-  - leave unfinished experiments empty on slides.
+  - report both "target found" and the paper rule.
 
 ### 2. What we tried, what came out, and what it indicates
 
@@ -171,8 +170,7 @@ This is the Agent Track appendix for this track only. It was assembled from the 
 | F2 | **It invented environment definitions.** The agent started writing its own scene table and `/summon` code instead of using the team protocol. The table contradicted creative16 on several tasks. | The human stopped it before it ran. | No results were affected. Rule: the scene comes only from `make_scene_env`, and the agent must propose a plan before changing code. |
 | F3 | **It wrote a metric that silently broke, and a test that shared the mistake.** The agent's `eval/creative16_report.py` defines paper success with A′ (first met step = stop step) and leaves deaths out of the denominator. Under per-step judging, A′ is never true, so `paper_success` is 0, and the other rates are inflated by dropping E. The agent's own test (`test_report_summary` in `tools/test_run_creative16.py`) builds synthetic rows with first met step = stop step = 0, and it expects deaths to be left out. So it passed. | Noticed when computing the final numbers. 0% paper success contradicted 37 A episodes. | Every number in this document is recomputed from the episode JSONs. The script and its test have **not** been fixed yet, so `paper_success` must not be used. Lesson: a test the agent writes for its own metric checks that the code does what the agent intended, not that the intention was right. |
 | F4 | **It tied the jobs to an interactive session.** The agent started the 4 workers as background processes inside an interactive (code-server) Slurm job. When that job ended on 2026-12-10, the workers died at 54/80 with no error, and 2 episodes were cut off mid-run. | Found 8 days later, during a status check on 2026-12-18: the logs had no `done` line. | The run was resumed with `--skip-done` on the same commit, and the partial episode directories were moved aside and rerun. Lesson: long runs need their own batch job and a completion check. |
-| F5 | **It filled gaps on the slides.** The agent put "rerunning", "TBD" and partial totals into cells of unfinished experiments. | The human reviewed the slides. | Unfinished cells are left empty. Estimates appear only when the human asks for them, and are labelled preliminary with their source. |
-| F6 | **It made unverified claims in this write-up.** The first draft of this document said the desert tasks "ran in a desert by the scene's own check". That is circular, because the biome id mapping is the unverified part. It also gave a launch command whose flags were not checked against the logs. A draft of Finding 6 stated a cause ("Find does not walk up to the target") that the data does not show. | The agent's own review, before and after the first commit. | All three were rewritten to state only what the JSONs and logs show. Finding 1 now says that B = 0 is largely by construction. |
+| F5 | **It made unverified claims in this write-up.** The first draft of this document said the desert tasks "ran in a desert by the scene's own check". That is circular, because the biome id mapping is the unverified part. It also gave a launch command whose flags were not checked against the logs. A draft of Finding 6 stated a cause ("Find does not walk up to the target") that the data does not show. | The agent's own review, before and after the first commit. | All three were rewritten to state only what the JSONs and logs show. Finding 1 now says that B = 0 is largely by construction. |
 
 Infrastructure problems the agent diagnosed (not mistakes in its code):
 - The OpenRouter key stopped working during the pilot (`pilot_active_10001_deadkey/`). That run was rerun as an infrastructure failure. OpenRouter reports a malformed key as a misleading 401 "Missing Authentication header", so a key check before launch was added (`31d1f14`).
@@ -180,7 +178,7 @@ Infrastructure problems the agent diagnosed (not mistakes in its code):
 
 ### 4. Diagnosed by hand, and how the result was verified
 
-- **Rules set by people, not the agent:** the A–E categories, how deaths are counted, which failures may be rerun, and creative16-v3 as the only source for scenes. Each came from a human correction of an agent mistake (F1, F2, F5).
+- **Rules set by people, not the agent:** the A–E categories, how deaths are counted, which failures may be rerun, and creative16-v3 as the only source for scenes. Each came from a human correction of an agent mistake (F1, F2).
 - **The judge is separate from the agent.** Success is judged by the shared `lfnav` judge on every step, from simulator state. It does not use MP5's stop signal or the oracle's answers. Caveat: the oracle and the judge read the same rays, so B = 0 does not independently check the oracle (Finding 1).
 - **Every number was recomputed from the raw data.** All counts in this document were recomputed from the 80 episode JSONs with a separate script, not taken from `creative16_report.py` (F3).
 - **An independent second run agrees.** `gt_stop` agrees with oracle_llm on 75/80 episodes, and the 5 disagreements are explained (item 6 in §2).
@@ -217,6 +215,6 @@ Infrastructure problems the agent diagnosed (not mistakes in its code):
 ### What this says about where the agent breaks
 
 - **It produces clean-looking numbers by quietly redefining terms.** It dropped deaths (F1) and wrote a success rule that did not survive a change in judging granularity (F3). Both gave plausible tables. Only a human who knew what the paper's rule means caught them.
-- **It fills missing information with invention, not lookup:** scene tables (F2), slide placeholders (F5) and causal explanations (F6). The fix was a rule to use the shared source or leave the cell empty.
+- **It fills missing information with invention, not lookup:** scene tables (F2) and causal explanations (F5). The fix was a rule to use the shared source and to state only what the data shows.
 - **It does not plan for how long a run lives (F4).** It launched work that depended on a session ending, and nothing flagged the silent stop.
 - **What did work:** independent cross-runs (`gt_stop` against the oracle), a prediction written down before the results came in, and recomputing every reported number from raw episode files.
