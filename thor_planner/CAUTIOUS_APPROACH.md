@@ -4,6 +4,8 @@ Cautious Approach（早期实验名 H2）保留 Gate、多轮 Active Q&A 和换�
 
 新入口是 [run_cautious_approach.py](construct/run_cautious_approach.py)。它与仓库原有入口独立，支持 `--policy cautious` 和 `--policy G` 两种策略。
 
+[H2 冻结评测](experiments/h2_300/README.md) 收录全部 300 题的配置、初态、逐题结果和复核方法。历史 163 题成功 112 题，新增 137 题成功 78 题，合计 190/300（63.3%）。
+
 ## 运行一题
 
 在仓库根目录执行。先按 [AI2-THOR 环境说明](make_construct_pkg/README.md) 准备模拟器，安装 OpenAI 兼容客户端。使用 Python 3.10 或更高版本。

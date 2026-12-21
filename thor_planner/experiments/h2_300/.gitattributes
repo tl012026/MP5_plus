@@ -1,0 +1,9 @@
+# Retain the original bytes covered by sha256.json on every platform.
+*.csv -text whitespace=cr-at-eol
+*.json text eol=lf
+*.jsonl text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+.gitattributes text eol=lf
+*.pdf binary
+*.zip binary

@@ -7,6 +7,10 @@ Two tracks:
 1. **Baseline.** The original MP5 decision loop, with YAML configs, per-episode logs, batch evaluation, and Slurm templates. `MP5_agent/agent/prompts/` is unchanged.
 2. **LLM-free navigation.** [`lfnav/`](lfnav/README.md) solves the 16 creative tasks without a language model on the control path. Short crafting chains are not implemented.
 
+## AI2-THOR navigation
+
+[Cautious Approach (H2)](thor_planner/CAUTIOUS_APPROACH.md) uses Frontier Gain and multi-turn visual verification. The [frozen 300-task evaluation](thor_planner/experiments/h2_300/README.md) records 190 successes (63.3%), with the [report](thor_planner/experiments/h2_300/MP5_H2_report.pdf), initial states, per-task outcomes and offline checks.
+
 ## Baseline
 
 Task files (`MP5_agent/agent/tasks/`) list pre-decomposed subgoals. The released code has no Parser and no shared Knowledge Memory. The file lists the final goal first; `run_agent.py` runs `task_list[::-1]`.
