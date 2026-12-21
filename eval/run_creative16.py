@@ -39,7 +39,7 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
 AGENT = REPO / "MP5_agent" / "agent"
-for p in (str(REPO), str(AGENT)):
+for p in (str(REPO), str(AGENT), str(REPO / "eval")):
     if p not in sys.path:
         sys.path.insert(0, p)
 
@@ -50,6 +50,8 @@ from lfnav.gt.judge import aligned_target_distance, judge_episode, judge_stop  #
 from lfnav.gt.scene_state import mapped_biome, resolve_label, scene_state_from_obs  # noqa: E402
 from lfnav.obsutil import position_of  # noqa: E402
 from lfnav.types import TaskSpec  # noqa: E402
+
+from creative16_report import inspected_steps_of  # noqa: E402
 
 PROTOCOL_CONFIG = REPO / "configs" / "lfnav" / "main.yaml"
 SPECS = REPO / "lfnav" / "tasks" / "specs"
@@ -365,6 +367,8 @@ def run_one(task_id, seed, mode, mp5_config, out, difficulty, max_steps, voxel_r
             result = run_find_only(spec.target, seed, mp5_config, ep_dir / "mp5", adapter, mode,
                                    step_hook=judge, task_text=spec.description)
         record["mp5"] = {k: v for k, v in result.items() if k != "obs_snapshot"}
+        if mode == "llm":  # frames the Percipient was asked about: the paper's failure rule checks these
+            record["inspected_steps"] = inspected_steps_of(ep_dir / "mp5.events.jsonl")
         outcome = result.get("outcome")
         stop_obs = adapter.lfnav_obs
         stopped = outcome == "self_reported"

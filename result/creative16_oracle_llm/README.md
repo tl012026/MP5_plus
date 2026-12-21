@@ -12,15 +12,15 @@ That gives 80 episodes with no API or infrastructure failures, run with code at 
 |---|---|
 | A | stopped on a frame that meets SR-a |
 | B | stopped on a frame that does not meet SR-a |
-| C | some frame met SR-a, but MP5 did not stop |
-| D | timeout; no frame met SR-a |
+| C | timed out after a frame the Percipient was asked about met SR-a |
+| D | timed out; no frame the Percipient was asked about met SR-a |
 | E | death |
 
 The rates are:
 - **Target found** = A / n.
-- **Paper rule** = (A + D) / n. This is MP5 Sec. 4.1.3: only B and C fail.
+- **Paper rule** = (A + D) / n. MP5 Sec. 4.1 counts only two cases as failures: "There is an observation that meets all the conditions, but the agent does not end the task" (C) and "The last observation does not meet all the conditions, yet the agent ends the task" (B); "Otherwise" the task succeeds. The observations are the ones active perception retains, i.e. the frames of the perception calls (`inspected_steps` in each episode).
 
-A death counts as a failure in both rates.
+A death counts as a failure in both rates; the paper's rule for these tasks does not mention deaths. Judging every frame instead of the inspected ones gives the stricter *every-frame* variant (finding 3).
 
 **Unit of analysis.** Seed plus biome fixes the terrain. Within a world, MP5 follows nearly the same path for every task until it stops; for example, seven seed-29 plains tasks all have path length 202.62. So the sample is **15 worlds**, not 80 independent episodes, and the intervals below come from a bootstrap over worlds.
 
@@ -29,14 +29,14 @@ A death counts as a failure in both rates.
 | Level | Target found | 95% CI (worlds) | Paper rule | SR-b | `gt_stop` target found |
 |---|---|---|---|---|---|
 | 1 | 14/20 | [0.58, 0.86] | 20/20 | 8/20 | 14/20 |
-| 2 | 5/20 | [0.08, 0.50] | 16/20 | 3/20 | 7/20 |
-| 3 | 11/20 | [0.32, 0.78] | 18/20 | 5/20 | 12/20 |
-| 4 | 7/20 | [0.16, 0.58] | 16/20 | 4/20 | 9/20 |
-| **All** | **37/80** | **[0.32, 0.64]** | **70/80** | **20/80** | **42/80** |
+| 2 | 5/20 | [0.08, 0.50] | 18/20 | 3/20 | 7/20 |
+| 3 | 11/20 | [0.32, 0.78] | 19/20 | 5/20 | 12/20 |
+| 4 | 7/20 | [0.16, 0.58] | 18/20 | 4/20 | 9/20 |
+| **All** | **37/80** | **[0.32, 0.64]** | **75/80** | **20/80** | **42/80** |
 
-Categories: A 37, B 0, C 5, D 33, E 5.
+Categories: A 37, B 0, C 0, D 38, E 5. Judged on every frame, 5 of the D are C, and the paper rule is 70/80.
 
-`gt_stop` is a reference run of MP5's Find with no LLM that stops on the first frame meeting SR-a. It agrees with this run on 75 of 80 episodes. The oracle's 5 C episodes are A in `gt_stop`. The other 5 are desert episodes where D and E swap.
+`gt_stop` is a reference run of MP5's Find with no LLM that stops on the first frame meeting SR-a. It agrees with this run on 75 of 80 episodes, counting the every-frame categories. The 5 episodes with a met frame between two perception calls are A in `gt_stop`. The other 5 are desert episodes where D and E swap.
 
 ## Findings
 
@@ -51,10 +51,10 @@ Categories: A 37, B 0, C 5, D 33, E 5.
    - The level differences are within the world-level intervals. They reflect where the mob landed and how the task is worded, not how many conditions there are.
    - Tree tasks score 20/20, but they are 5 trajectories; on seeds 9, 19 and 49 the four tree tasks are exact copies.
 3. **Some results hold by construction.**
-   - **B = 0:** the oracle reads the same rays as the judge.
-   - **C = 5** is one trajectory: in the seed-19 plains world, a pig is in view only at steps 502–514. MP5 called the Percipient at steps 487 and 524, about once per ~37-step Find iteration.
+   - **B = 0 and C = 0:** the oracle reads the same rays as the judge. No episode timed out after a frame the Percipient was asked about met SR-a.
+   - **The every-frame misses (5) are one trajectory:** in the seed-19 plains world, a pig is in view only at steps 502–514. MP5 called the Percipient at steps 487 and 524, once per ~37-step Find iteration. The paper's rule does not see these frames, so the 5 episodes pass it.
 4. **All deaths are from cactus** in the desert x-3 tasks (5). `/difficulty peaceful` does not prevent cactus damage.
-5. **The paper rule (88%) is well above target found (46%)**, because 33 timeouts that never met SR-a pass under it.
+5. **The paper rule (94%) does not measure finding.** The oracle makes neither of the paper's two errors, so its only failures under the rule are the 5 deaths, and all 38 timeouts pass. That is within the paper's MP5 range (91.0–98.5% per level), while the oracle found the target in 46% of episodes.
 6. **Even with perfect perception, MP5's controller caps target found at 46%; perception errors can only lower it further.** For comparison, lfnav's rule controller C1, also with ground-truth perception, scored 10/10 SR-b on 1-3 and 1-4 easy under `main.yaml` ([`report_c1_main.md`](../lfnav_basline/report_c1_main.md), 2026-11-12, older commit). MP5 got 4/10 SR-a and 0/10 SR-b on the same cells.
 
 ## Start-up ablation: prediction
@@ -75,7 +75,7 @@ Once the run finishes, results are split by stop step (0 = start frame, 1–4 = 
 
 ## Files and reproduction
 
-- `episodes/<task>/<seed>.json`: one JSON per episode, with the per-step judge timeline, start state, spawn offsets and LLM call counts. The `gt_stop` episodes are in [`../creative16_gt_stop/`](../creative16_gt_stop/).
+- `episodes/<task>/<seed>.json`: one JSON per episode, with the per-step judge timeline, start state, spawn offsets and LLM call counts. `inspected_steps` (the perception-call steps) was added on 2026-12-21 from each episode's `mp5.events.jsonl`; the runner now records it. The `gt_stop` episodes are in [`../creative16_gt_stop/`](../creative16_gt_stop/).
 - `creative16_report.md`, `creative16_episodes.csv`, `creative16_summary.json`: the tables, including the per-level bootstrap and the start-up turn table. Regenerate them with `python eval/creative16_report.py result/creative16_oracle_llm/episodes --out result/creative16_oracle_llm`.
 - Launch scripts and the exact commands of every run: [`slurm/creative16/LAUNCH.md`](../../slurm/creative16/LAUNCH.md), with `run.sh` and the look-around job [`slurm/creative16_gt_ablation.sbatch`](../../slurm/creative16_gt_ablation.sbatch).
 - Raw logs: frames, MP5 event logs and Minecraft logs (282 MB) are on the HPC at `/scratch/jl16678/mp5_runs/creative16/oracle_llm/`.

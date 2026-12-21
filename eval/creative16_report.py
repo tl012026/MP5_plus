@@ -3,15 +3,23 @@
 
   python eval/creative16_report.py RUN_DIR [--probe] [--out DIR]
 
-Episodes: one row per <task>/<seed>.json with the A-E category (judged on every step with
-creative16 SR-a; see run_creative16.classify) and the summary over n = A + B + C + D + E
-(a death is a failure; X = API/infrastructure error, rerun and left out):
-  target found   A / n             stopped on a frame that meets SR-a
-  paper rule     (A + D) / n       MP5 Sec. 4.1.3: only a false stop (B) or a missed stop (C) fails,
-                                   so a timeout that never met SR-a (D) passes
-  sr_b           SR-b stops / n
-  coverage       (A + B + C) / n   some frame met SR-a
-  false stops    B / (A + B)
+Episodes: one row per <task>/<seed>.json with two A-E categories:
+  category         judged on every step with creative16 SR-a (run_creative16.classify)
+  paper_category   the same, except that C and D are split on the frames the Percipient was asked
+                   about (inspected_steps, llm mode). MP5 Sec. 4.1 checks "each observation of active
+                   perception". Without inspected_steps (gt and never modes) it equals category.
+Summary over n = A + B + C + D + E (a death is a failure; X = API/infrastructure error, rerun and
+left out):
+  target found              A / n            stopped on a frame that meets SR-a
+  paper rule                (A + D) / n      on paper_category. Sec. 4.1 fails only a stop on a frame
+                                             that does not meet the task (B) and an inspected frame
+                                             that met it without a stop (C); a timeout with no such
+                                             frame (D) passes
+  paper rule, every frame   (A + D) / n      on category: a met frame the Percipient was not asked
+                                             about also fails
+  sr_b                      SR-b stops / n
+  coverage                  (A + B + C) / n  some frame met SR-a
+  false stops               B / (A + B)
 
 Rates per level (task id x-y, level x) come with 95% intervals from a bootstrap over worlds:
 episodes that share a seed and biome share terrain and, until they stop, MP5's path, so the world,
@@ -44,6 +52,32 @@ def records(run_dir):
     return out
 
 
+def inspected_steps_of(events_path):
+    """Steps of MP5's perception calls, i.e. the frames the Percipient was asked about (mp5.events.jsonl)."""
+    steps = set()
+    try:
+        with open(events_path) as fh:
+            for line in fh:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if e.get("event") == "perception_call" and e.get("step") is not None:
+                    steps.add(int(e["step"]))
+    except OSError:
+        return None
+    return sorted(steps)
+
+
+def paper_category(rec):
+    """category, with C and D split on the inspected frames when the record has them (MP5 Sec. 4.1)."""
+    cat = rec["category"]
+    insp = rec.get("inspected_steps")
+    if cat not in ("C", "D") or insp is None:
+        return cat
+    return "C" if set(insp) & set(rec.get("met_steps") or []) else "D"
+
+
 def never_met(rec):
     counts = rec.get("missing_steps") or {}
     if not counts or rec.get("first_met_step") is not None:
@@ -56,6 +90,7 @@ def episode_row(rec):
     stopped = rec.get("outcome") == "self_reported"
     return {
         "task": rec["task"], "seed": rec["seed"], "category": rec["category"],
+        "paper_category": paper_category(rec),
         "stop_step": rec.get("steps") if stopped else None,
         "first_met_step": rec.get("first_met_step"),
         "steps": rec.get("steps"),
@@ -77,11 +112,13 @@ def ratio(num, den):
 
 def summarize(rows):
     count = {c: sum(r["category"] == c for r in rows) for c in "ABCDEX"}
+    paper = {c: sum(r.get("paper_category", r["category"]) == c for r in rows) for c in "ABCDEX"}
     a, b, c, d, e = (count[k] for k in "ABCDE")
     n = a + b + c + d + e
-    return {"counts": count, "n": n,
+    return {"counts": count, "paper_counts": paper, "n": n,
             "target_found": ratio(a, n),
-            "paper_rule": ratio(a + d, n),
+            "paper_rule": ratio(paper["A"] + paper["D"], n),
+            "paper_rule_every_frame": ratio(a + d, n),
             "sr_b": ratio(sum(1 for r in rows if r["sr_b"] and r["category"] == "A"), n),
             "coverage": ratio(a + b + c, n),
             "false_stop_rate": ratio(b, a + b)}
@@ -124,10 +161,12 @@ def level_rows(recs):
         s = summarize([episode_row(r) for r in eps])
         lo_hi = bootstrap_by_world(recs, pick)
         out.append({"level": level or "all", "n": s["n"], "worlds": len({world_of(r) for r in eps}),
-                    **{k: s["counts"][k] for k in "ABCDE"},
+                    **{k: s["paper_counts"][k] for k in "ABCDE"},
+                    "C_every_frame": s["counts"]["C"],
                     "target_found": f"{s['counts']['A']}/{s['n']}",
                     "target_found_95ci_worlds": f"[{lo_hi[0]:.2f}, {lo_hi[1]:.2f}]" if lo_hi else "",
-                    "paper_rule": f"{s['counts']['A'] + s['counts']['D']}/{s['n']}",
+                    "paper_rule": f"{s['paper_counts']['A'] + s['paper_counts']['D']}/{s['n']}",
+                    "paper_rule_every_frame": f"{s['counts']['A'] + s['counts']['D']}/{s['n']}",
                     "sr_b": f"{round(s['sr_b'] * s['n'])}/{s['n']}" if s["n"] else ""})
     return out
 

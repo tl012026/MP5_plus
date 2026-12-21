@@ -108,6 +108,16 @@
   "target_never_seen": true,
   "first_met_step": null,
   "met_steps": [],
+  "inspected_steps": [
+    6,
+    43,
+    80,
+    117,
+    154,
+    191,
+    202,
+    239
+  ],
   "missing_steps": {
     "target": 247
   },

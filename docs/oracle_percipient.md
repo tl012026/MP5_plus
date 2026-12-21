@@ -31,7 +31,9 @@ Code: `MP5_agent/agent/utils/ground_truth.py`.
 
 The time and brightness thresholds are lfnav's calibration on `origin/master` (`configs/lfnav/default.yaml`, 2026-11-08).
 
-A ray counts as in the frame when its yaw/pitch offset lands inside a pinhole camera with a 70° vertical field of view and the frame's aspect ratio (about 97° wide at 820×512). Set `percipient.oracle_fov_v_deg` to change it.
+In creative16 runs (`eval/run_creative16.py`) the oracle instead reads what the judge sees: hits on lfnav's image-aligned rays (a 3×3 bundle per 14-pixel patch of the 224×364 frame, 70° vertical field of view, up to 16 blocks, HUD left out).
+
+On MP5's own lidar, a ray counts as in the frame when its yaw/pitch offset lands inside a pinhole camera with a 70° vertical field of view and the frame's aspect ratio (about 97° wide at 820×512). Set `percipient.oracle_fov_v_deg` to change it.
 
 Questions are routed by keywords in the question and in the questioner's query type (`creature`, `block`, `biome`, `datetime`, `weather`, `bright`). A question that matches nothing, including the caption prompt, gets the full description.
 

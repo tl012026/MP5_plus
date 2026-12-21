@@ -108,6 +108,30 @@ class CategoryTest(unittest.TestCase):
         self.assertEqual((s["target_found"], s["paper_rule"]), (round(2 / 8, 4), round(5 / 8, 4)))
         self.assertEqual((s["sr_b"], s["coverage"], s["false_stop_rate"]), (round(1 / 8, 4), 0.5, round(1 / 3, 4)))
 
+    def test_paper_rule_on_inspected_frames(self):
+        # MP5 Sec. 4.1 checks the frames active perception asked about. A timeout whose met frames all
+        # fell between two perception calls is D under the paper's rule and C when every frame counts.
+        def rec(cat, met, insp):
+            return {"category": cat, "met_steps": met, "inspected_steps": insp, "sr_b": False}
+        between = rec("C", [502, 503], [487, 524])
+        asked = rec("C", [524, 525], [487, 524])
+        self.assertEqual([report.paper_category(r) for r in (between, asked)], ["D", "C"])
+        self.assertEqual(report.paper_category({"category": "C", "met_steps": [3]}), "C")  # gt mode: no calls
+        self.assertEqual(report.paper_category(rec("A", [6], [6])), "A")
+        rows = [report.episode_row({"task": "2-4", "seed": 19, **r}) for r in (between, asked, rec("D", [], [6]))]
+        s = report.summarize(rows)
+        self.assertEqual((s["paper_rule"], s["paper_rule_every_frame"]), (round(2 / 3, 4), round(1 / 3, 4)))
+
+    def test_inspected_steps_of(self):
+        import tempfile
+        lines = ['{"event": "perception_call", "step": 43}', '{"event": "perception_call", "step": 6}',
+                 '{"event": "perception_call", "step": 6}', '{"event": "action", "step": 9}', "not json"]
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "mp5.events.jsonl"
+            path.write_text("\n".join(lines) + "\n")
+            self.assertEqual(report.inspected_steps_of(path), [6, 43])
+            self.assertIsNone(report.inspected_steps_of(Path(d) / "missing.jsonl"))
+
     def test_bootstrap_resamples_worlds(self):
         # Two worlds of four identical episodes each: the interval is that of 2 units, not 8.
         recs = [{"seed": s, "task": f"1-{i}", "category": "A" if s == 9 else "D",

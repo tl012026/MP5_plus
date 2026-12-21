@@ -117,6 +117,9 @@
     5,
     6
   ],
+  "inspected_steps": [
+    6
+  ],
   "missing_steps": {},
   "timeline": [],
   "judge_s": 0.1,

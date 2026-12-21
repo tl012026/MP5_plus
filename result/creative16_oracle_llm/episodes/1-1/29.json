@@ -142,6 +142,11 @@
     79,
     80
   ],
+  "inspected_steps": [
+    6,
+    43,
+    80
+  ],
   "missing_steps": {
     "target": 27
   },
