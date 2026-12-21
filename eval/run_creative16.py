@@ -10,6 +10,11 @@ Modes
   gt     MP5's Find with no LLM; the episode stops on the first step whose frame meets SR-a.
   never  MP5's Find with no LLM and no stop: a probe of the scene, time and weather.
 
+Start-up ablation (--startup; stock MP5 is "stock"):
+  stock       MP5's warmup action, a 90-degree left turn before the judge starts (env.warmup_action).
+  noturn      the warmup action becomes a no-op step, so Find starts on the scene's own heading.
+  lookaround  no-op warmup, then four judged 90-degree left turns (a full look around) before Find.
+
 Deviations from creative16-v3 (see docs/mp5_creative16.md):
   - MP5's own 24x24 lidar grid (range 10) is appended after lfnav's rays (extra_lidar_rays);
     MP5's actions index those rays. lfnav's aligned and wide rays are unchanged.
@@ -54,6 +59,9 @@ VANILLA_BIOMES = {0: "ocean", 1: "plains", 2: "desert", 3: "extreme_hills", 4: "
                   6: "swampland", 7: "river", 12: "ice_flats", 16: "beaches", 18: "forest_hills",
                   21: "jungle", 24: "deep_ocean", 27: "birch_forest", 29: "roofed_forest",
                   35: "savanna", 129: "mutated_plains", 132: "mutated_forest"}
+NOOP = [0, 0, 0, 12, 12, 0, 0, 0]
+STARTUPS = {"stock": None, "noturn": {"warmup_action": NOOP, "lookaround_turns": 0},
+            "lookaround": {"warmup_action": NOOP, "lookaround_turns": 4}}
 MC_DEATH = re.compile(r"\[Server thread/INFO\]: MineDojoAgent0 (.+)$")
 
 
@@ -326,9 +334,14 @@ def run_one(task_id, seed, mode, mp5_config, out, difficulty, max_steps, voxel_r
     mp5_config["eval"]["max_steps"] = int(max_steps)
     t0 = time.time()
     record = {"task": task_id, "difficulty": difficulty, "seed": seed, "policy": f"mp5-{mode}",
-              "find_mode": mode, "max_steps": int(max_steps), "protocol": "creative16-v3"}
+              "find_mode": mode, "max_steps": int(max_steps), "protocol": "creative16-v3",
+              "startup": {"warmup_action": list(mp5_config["env"]["warmup_action"]),
+                          "lookaround_turns": int(mp5_config["env"].get("lookaround_turns") or 0)}}
     if mode == "llm":
         record["policy"] = f"mp5-{mp5_config['percipient']['answer_model']}-{mp5_config['percipient']['answer_method']}"
+    for name, overrides in STARTUPS.items():
+        if overrides and record["startup"] == overrides:
+            record["policy"] += f"-{name}"
     env = None
     prev = os.getcwd()
     os.chdir(ep_dir)  # MineDojo writes ./logs/mc_*.log here
@@ -417,6 +430,8 @@ def main(argv=None):
     ap.add_argument("--answer-method", default=None, help="llm mode: active or caption")
     ap.add_argument("--voxel-radius", type=int, default=None,
                     help="observation only (probe): bigger voxel cube for the water check; MP5 still gets its own")
+    ap.add_argument("--startup", choices=sorted(STARTUPS), default="stock",
+                    help="start-up ablation (gt/never modes): stock MP5 turn, no turn, or a 4 x 90 degree look-around")
     ap.add_argument("--shard", default="0/1", help="i/n: run every n-th episode starting at i")
     ap.add_argument("--skip-done", action="store_true")
     ap.add_argument("--out", required=True)
@@ -427,6 +442,10 @@ def main(argv=None):
         mp5_config["percipient"]["answer_model"] = args.answer_model
     if args.answer_method:
         mp5_config["percipient"]["answer_method"] = args.answer_method
+    if STARTUPS[args.startup]:
+        if args.mode == "llm":
+            ap.error("--startup is implemented for --mode gt/never only")
+        mp5_config["env"].update(STARTUPS[args.startup])
     i, n = (int(v) for v in args.shard.split("/"))
     jobs = [(t, s) for s in args.seeds for t in args.tasks][i::n]
     out = Path(args.out)

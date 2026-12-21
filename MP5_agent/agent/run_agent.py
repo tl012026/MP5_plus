@@ -355,6 +355,11 @@ def run_find_only(target, seed, config, out_dir, env, mode, step_hook=None, task
         wrapped = EnvWrapper(env, config["eval"]["max_steps"], logger=logger, step_hook=step_hook)
         if step_hook is not None:
             step_hook(events, 0)  # the frame the agent starts on
+        # Ablation, not stock MP5: env.lookaround_turns judged 90-degree left turns before Find
+        # (4 turns = one full look around, ending on the start heading). In mode "gt" a turn whose
+        # frame meets the conditions ends the episode like any other step.
+        for _ in range(int(config["env"].get("lookaround_turns") or 0)):
+            wrapped.step([0, 0, 0, 12, 6, 0, 0, 0])
         find_obj = update_find_obj_name(target)
         log_info(f"Task: {task_text}")
         while True:
