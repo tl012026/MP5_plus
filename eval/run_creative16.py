@@ -340,6 +340,9 @@ def run_one(task_id, seed, mode, mp5_config, out, difficulty, max_steps, voxel_r
         record["initial_metrics"] = initial
         adapter = MP5SceneEnv(env, obs, cfg, mp5_config["env"]["voxel_radius"])
         save_rgb(obs, ep_dir / "start.png")
+        # Read from make_scene_env's observation, i.e. BEFORE MP5's warmup action (a 90-degree left turn,
+        # configs/*.yaml env.warmup_action) and the start-inventory no-ops, which run on the raw env
+        # before EnvWrapper exists; the per-step judge starts after them.
         record["start_state"] = start_state(adapter, spec, cfg, obs)
         judge = StepJudge(adapter, spec, cfg, mode)
         if mode == "llm":

@@ -98,11 +98,27 @@ class CategoryTest(unittest.TestCase):
             self.assertEqual(rc.classify(*args), want, args)
 
     def test_report_summary(self):
-        rows = [{"category": c, "first_met_step": 0, "stop_step": 0 if c == "A" else None, "sr_b": c == "A"}
-                for c in "AABCDDDE"]
+        # Judged on every step, an A episode usually meets SR-a before MP5 stops (first met 1, stop 6):
+        # the paper rule must still pass it, and a death must count as a failure in every rate.
+        rows = [{"category": c, "first_met_step": 1 if c in "ABC" else None,
+                 "stop_step": 6 if c in "AB" else None, "sr_b": c == "A" and i == 0}
+                for i, c in enumerate("AABCDDDEX")]
         s = report.summarize(rows)
-        self.assertEqual((s["valid"], s["paper_success"], s["strict_success"]), (7, round(5 / 7, 4), 0.5))
-        self.assertEqual((s["coverage"], s["false_stop_rate"]), (round(4 / 7, 4), round(1 / 3, 4)))
+        self.assertEqual(s["n"], 8)  # X (infrastructure error) is left out, E is not
+        self.assertEqual((s["target_found"], s["paper_rule"]), (round(2 / 8, 4), round(5 / 8, 4)))
+        self.assertEqual((s["sr_b"], s["coverage"], s["false_stop_rate"]), (round(1 / 8, 4), 0.5, round(1 / 3, 4)))
+
+    def test_bootstrap_resamples_worlds(self):
+        # Two worlds of four identical episodes each: the interval is that of 2 units, not 8.
+        recs = [{"seed": s, "task": f"1-{i}", "category": "A" if s == 9 else "D",
+                 "start_state": {"biome_lfnav": "plains"}} for s in (9, 19) for i in range(1, 5)]
+        self.assertEqual(report.bootstrap_by_world(recs, lambda r: True, reps=2000), (0.0, 1.0))
+
+    def test_turn_rows(self):
+        def rec(bearing, cat):
+            return {"category": cat, "initial_metrics": {"spawn_offsets": [{"bearing_deg": bearing}]}}
+        rows = report.turn_rows([rec(-90, "A"), rec(-130, "D"), rec(0, "D"), rec(90, "A"), {"category": "A"}])
+        self.assertEqual([(r["episodes"], r["A"]) for r in rows], [(2, 1), (2, 1)])
 
     def test_never_met(self):
         rec = {"first_met_step": None, "judged_steps": 3, "missing_steps": {"target": 3, "time:night": 2}}

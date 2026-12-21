@@ -4,12 +4,21 @@
   python eval/creative16_report.py RUN_DIR [--probe] [--out DIR]
 
 Episodes: one row per <task>/<seed>.json with the A-E category (judged on every step with
-creative16 SR-a; see run_creative16.classify) and the summary
-  paper success  (A' + D) / valid   A' = A whose first met step is the stop step
-  strict success A / (A + B + C)
-  coverage       (A + B + C) / valid
+creative16 SR-a; see run_creative16.classify) and the summary over n = A + B + C + D + E
+(a death is a failure; X = API/infrastructure error, rerun and left out):
+  target found   A / n             stopped on a frame that meets SR-a
+  paper rule     (A + D) / n       MP5 Sec. 4.1.3: only a false stop (B) or a missed stop (C) fails,
+                                   so a timeout that never met SR-a (D) passes
+  sr_b           SR-b stops / n
+  coverage       (A + B + C) / n   some frame met SR-a
   false stops    B / (A + B)
-with valid = A + B + C + D (E deaths and X errors left out).
+
+Rates per level (task id x-y, level x) come with 95% intervals from a bootstrap over worlds:
+episodes that share a seed and biome share terrain and, until they stop, MP5's path, so the world,
+not the episode, is the resampling unit.
+
+The start-up turn table checks each summoned mob's bearing at reset against the view after MP5's
+warmup action (yaw bin 6 = 90 degrees left, run_agent.py), which runs before the per-step judge.
 
 --probe adds the start-frame check (task conditions against what the oracle reads) and
 sun_brightness / is_raining curves over the steps (creative16_curves.png).
@@ -62,21 +71,87 @@ def episode_row(rec):
     }
 
 
+def ratio(num, den):
+    return None if den == 0 else round(num / den, 4)
+
+
 def summarize(rows):
     count = {c: sum(r["category"] == c for r in rows) for c in "ABCDEX"}
-    a, b, c, d = (count[k] for k in "ABCD")
-    valid = a + b + c + d
-    a_first = sum(1 for r in rows if r["category"] == "A" and r["first_met_step"] == r["stop_step"])
+    a, b, c, d, e = (count[k] for k in "ABCDE")
+    n = a + b + c + d + e
+    return {"counts": count, "n": n,
+            "target_found": ratio(a, n),
+            "paper_rule": ratio(a + d, n),
+            "sr_b": ratio(sum(1 for r in rows if r["sr_b"] and r["category"] == "A"), n),
+            "coverage": ratio(a + b + c, n),
+            "false_stop_rate": ratio(b, a + b)}
 
-    def ratio(num, den):
-        return None if den == 0 else round(num / den, 4)
 
-    return {"counts": count, "valid": valid,
-            "paper_success": ratio(a_first + d, valid),
-            "strict_success": ratio(a, a + b + c),
-            "coverage": ratio(a + b + c, valid),
-            "false_stop_rate": ratio(b, a + b),
-            "sr_b": ratio(sum(1 for r in rows if r["sr_b"]), valid)}
+# ---------------------------------------------------------------- worlds and intervals
+
+def world_of(rec):
+    """Seed and biome fix the terrain; time and weather do not change MP5's path."""
+    return (rec["seed"], (rec.get("start_state") or {}).get("biome_lfnav"))
+
+
+def bootstrap_by_world(recs, pick, reps=10000, seed=0):
+    """95% interval of A / n over the episodes pick() keeps, resampling whole worlds."""
+    import random
+    worlds = {}
+    for r in recs:
+        if r.get("category") != "X":
+            worlds.setdefault(world_of(r), []).append(r)
+    keys = sorted(worlds, key=str)
+    rng = random.Random(seed)
+    rates = []
+    for _ in range(reps):
+        a = n = 0
+        for k in (rng.choice(keys) for _ in keys):
+            eps = [r for r in worlds[k] if pick(r)]
+            n += len(eps)
+            a += sum(r["category"] == "A" for r in eps)
+        if n:
+            rates.append(a / n)
+    rates.sort()
+    return (round(rates[int(0.025 * len(rates))], 2), round(rates[int(0.975 * len(rates)) - 1], 2)) if rates else None
+
+
+def level_rows(recs):
+    out = []
+    for level in ("1", "2", "3", "4", None):
+        pick = (lambda r, lv=level: lv is None or r["task"].startswith(lv + "-"))
+        eps = [r for r in recs if pick(r) and r.get("category") != "X"]
+        s = summarize([episode_row(r) for r in eps])
+        lo_hi = bootstrap_by_world(recs, pick)
+        out.append({"level": level or "all", "n": s["n"], "worlds": len({world_of(r) for r in eps}),
+                    **{k: s["counts"][k] for k in "ABCDE"},
+                    "target_found": f"{s['counts']['A']}/{s['n']}",
+                    "target_found_95ci_worlds": f"[{lo_hi[0]:.2f}, {lo_hi[1]:.2f}]" if lo_hi else "",
+                    "paper_rule": f"{s['counts']['A'] + s['counts']['D']}/{s['n']}",
+                    "sr_b": f"{round(s['sr_b'] * s['n'])}/{s['n']}" if s["n"] else ""})
+    return out
+
+
+# Camera after MP5's warmup action [0,0,0,12,6,0,0,0]: yaw bin 6 vs neutral 12 at 15 degrees per bin
+# = 90 degrees left; lfnav's pinhole camera is about 97 degrees wide at 820x512 (70 degrees vertical).
+WARMUP_YAW_DEG = -90.0
+HALF_FOV_H_DEG = 48.5
+
+
+def turn_rows(recs):
+    """Summoned mob in the view after the warmup turn vs outcome (episodes with a summoned mob)."""
+    groups = {}
+    for r in recs:
+        offs = (r.get("initial_metrics") or {}).get("spawn_offsets") or []
+        if not offs or r.get("category") == "X":
+            continue
+        inside = abs(offs[0]["bearing_deg"] - WARMUP_YAW_DEG) <= HALF_FOV_H_DEG
+        g = groups.setdefault(inside, {"episodes": 0, "A": 0})
+        g["episodes"] += 1
+        g["A"] += r["category"] == "A"
+    names = {True: f"in view after the turn (bearing {WARMUP_YAW_DEG - HALF_FOV_H_DEG:.0f} to "
+                   f"{WARMUP_YAW_DEG + HALF_FOV_H_DEG:.0f} deg)", False: "elsewhere"}
+    return [{"summoned mob at reset": names[k], **groups[k]} for k in (True, False) if k in groups]
 
 
 def mark(ok):
@@ -160,7 +235,10 @@ def main(argv=None):
     rows = [episode_row(r) for r in recs]
     summary = summarize(rows)
     md = out / "creative16_report.md"
-    md.write_text(f"# {Path(args.run_dir).name}\n\n```\n{json.dumps(summary, indent=2)}\n```\n\n")
+    name = Path(args.run_dir).name if Path(args.run_dir).name != "episodes" else Path(args.run_dir).parent.name
+    md.write_text(f"# {name}\n\n```\n{json.dumps(summary, indent=2)}\n```\n\n")
+    write_md(md, "per level (95% CI: bootstrap over worlds)", level_rows(recs))
+    write_md(md, "start-up turn: summoned mob at reset vs outcome", turn_rows(recs))
     write_md(md, "episodes", rows)
     with open(out / "creative16_episodes.csv", "w", newline="") as fh:
         if rows:
@@ -171,7 +249,9 @@ def main(argv=None):
         specs = {r["task"]: json.loads((repo / "lfnav" / "tasks" / "specs" / f"{r['task']}.json").read_text()) for r in recs}
         write_md(md, "start frame: task condition ✓/✗ | what the oracle reads", [probe_row(r, specs[r["task"]]) for r in recs])
         curves(recs, out / "creative16_curves.png")
-    (out / "creative16_summary.json").write_text(json.dumps({"summary": summary, "episodes": rows}, indent=2, default=str))
+    (out / "creative16_summary.json").write_text(json.dumps(
+        {"summary": summary, "levels": level_rows(recs), "startup_turn": turn_rows(recs), "episodes": rows},
+        indent=2, default=str))
     print(md.read_text())
     return 0
 

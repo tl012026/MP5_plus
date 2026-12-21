@@ -1,0 +1,122 @@
+{
+  "task": "2-1",
+  "difficulty": "easy",
+  "seed": 19,
+  "policy": "mp5-gt",
+  "find_mode": "gt",
+  "max_steps": 3000,
+  "protocol": "creative16-v3",
+  "initial_metrics": {
+    "world_seed": 19,
+    "reroll_count": 0,
+    "difficulty_unmet": false,
+    "initial_target_visible": true,
+    "initial_target_distance": 9.622442245483398,
+    "initial_target_distance_rays": 9.622442245483398,
+    "initial_distance_beyond_range": false,
+    "_numeric_initial_distance": 9.622442245483398,
+    "spawn_failed": false,
+    "spawn_attempts": 0,
+    "spawn_offsets": [],
+    "target_spawn_offset": null,
+    "n_targets_spawned": 0,
+    "natural_mobs_cleared": false,
+    "vegetation_cleared": false,
+    "spawn_target_distance": null,
+    "natural_target_closer": false,
+    "peaceful_sent": true,
+    "peaceful_ok": true,
+    "spawn_underground": false,
+    "underground_rerolls": 0,
+    "can_see_sky": true
+  },
+  "start_state": {
+    "biome_id": 4,
+    "biome_lfnav": "forest",
+    "biome_vanilla_1_11": "forest",
+    "sun_brightness": 0.9524094462394714,
+    "time": "day",
+    "is_raining": false,
+    "light_level": 15.0,
+    "creatures_in_view": [],
+    "blocks_in_view": [
+      {
+        "name": "leaves",
+        "distance": 9.6
+      },
+      {
+        "name": "water",
+        "distance": 6.7
+      },
+      {
+        "name": "grass block",
+        "distance": 7.5
+      },
+      {
+        "name": "grass",
+        "distance": 14.5
+      },
+      {
+        "name": "wood",
+        "distance": 12.2
+      }
+    ],
+    "water": {
+      "voxel_radius": 5,
+      "nearest": 3.6,
+      "within_10": true
+    },
+    "sr_a": true,
+    "missing": []
+  },
+  "mp5": {
+    "task": "Find a tree in the forest",
+    "target": "tree",
+    "seed": 19,
+    "find_mode": "gt",
+    "outcome": "self_reported",
+    "steps": 0,
+    "self_reported_steps": 0,
+    "find_calls": 0,
+    "stop_reason": "sr_a",
+    "elapsed_s": 0.7950184345245361
+  },
+  "sr_a": true,
+  "sr_b": false,
+  "false_stop": false,
+  "timeout": false,
+  "path_length": 0.0,
+  "spl": 0.0,
+  "missing": [],
+  "reason": "conditions_hold_but_too_far",
+  "distance_blocks": 13.98793888092041,
+  "steps": 0,
+  "outcome": "self_reported",
+  "initial_target_distance": 9.622442245483398,
+  "difficulty_unmet": false,
+  "target_never_seen": false,
+  "first_met_step": 0,
+  "met_steps": [
+    0
+  ],
+  "missing_steps": {},
+  "timeline": [
+    {
+      "step": 0,
+      "sun_brightness": 0.9552106857299805,
+      "is_raining": false,
+      "light_level": 15.0,
+      "biome_id": 4,
+      "pos": [
+        -127.5,
+        64.0,
+        288.5
+      ],
+      "sr_a": true
+    }
+  ],
+  "judge_s": 0.0,
+  "judged_steps": 1,
+  "category": "A",
+  "elapsed_s": 56.1
+}
