@@ -45,7 +45,7 @@ Every `perception_call` event now has a `gt` field, for MineLLM and GPT vision r
 - Entity hits are not cut at that range. A probe on real observations (forest and plains, seeds 10001 and 20002) reported pigs 19 to 38 blocks away, and each was visible in its frame. Beyond 10 blocks there is no block hit to test occlusion against, so a distant animal behind a hill can still be reported. Probe script, frames and answers: `/scratch/jl16678/mp5_runs/oracle_probe/` (HPC, not in Git).
 - Rays are 5° apart, so small or distant entities can fall between them.
 - The 70° field of view is lfnav's uncalibrated default. The in-frame test is exact only while the agent looks level.
-- Biome ids other than 1 and 4 come from the vanilla table and have not been checked against MineDojo. Desert (2) matters for tasks 2-3, 3-3 and 4-3.
+- Biome ids other than 1, 2 and 4 come from the vanilla table and have not been checked against MineDojo. Desert (2) was confirmed on the 15 creative16 desert start frames (tasks 2-3, 3-3 and 4-3, 2026-12-21).
 - The oracle does not set up the environment. The creative task files (for example `tasks/creative/3-4.json`) only describe the task, so night, rain or desert conditions must be configured per task (lfnav's task specs have them) before results can be compared with Table 3.
 
 ## Results

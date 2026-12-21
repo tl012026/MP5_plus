@@ -44,7 +44,8 @@ Categories: A 37, B 0, C 5, D 33, E 5.
    - **The turn:** stock MP5 makes one camera move right after reset, `warmup_action: [0,0,0,12,6,0,0,0]`. That is yaw bin 6 against a neutral 12 at 15° per bin, so a 90° left turn. It is in the original code (`806ef30`).
    - **No look-around:** after the turn, `explore_above_ground` walks straight ahead and turns only when something blocks it.
    - **The data:** of the 55 episodes with a summoned mob, MP5 found 11 of the 14 whose mob was inside the view after the turn (bearing −138° to −42°). It found 1 of the other 41; `gt_stop`, which stops perfectly, found 6 of those 41. Every grass, cow or pig success met SR-a by step 6. In the 43 such episodes where nothing met SR-a by step 6, MP5 found the target 0 times.
-   - **Caveat:** so far this is a correlation over 15 worlds. The causal test is next step 1.
+   - **Direction:** the data fits a left turn. Mobs in the mirrored window to the right (+42° to +138°) were found 0 of 20 times.
+   - **Status:** so far this is a correlation over 15 worlds. Two `gt_stop` ablation runs, one with no turn and one with a 4 × 90° look-around, are testing the cause.
 2. **The level comparison is not meaningful here.**
    - Under the oracle, biome, time and weather are set by the scene and read exactly, so they never failed. The only conditions that ever failed were the target itself (59 episodes), `near` (21) and brightness (4, all 4-4, while the agent stood in dark spots for 254–1,188 steps).
    - The level differences are within the world-level intervals. They reflect where the mob landed and how the task is worded, not how many conditions there are.
@@ -59,17 +60,9 @@ Categories: A 37, B 0, C 5, D 33, E 5.
 ## Caveats
 
 - `start_state` is read from the observation `make_scene_env` returns, which comes **before** the turn. The per-step judge starts after the turn. In the 9 episodes where `start_state` says SR-a holds but the judge never does, the animal was in front of the agent and MP5 turned away from it.
-- In 4-3, water is not placed by creative16-v3. Biome id 2 (desert) has not been checked against MineDojo's table.
-- **For Track B:** the judge counts any ray hit as in view, even at night. On 2-4, 3-1, 3-4 and 4-1, a vision model that says "no pig" on a black frame would be scored as a perception error. Report the night tasks separately, or check the brightness of the target's pixels.
-
-## Next steps (by value per cost)
-
-1. **Test the cause of finding 1.** Run `gt_stop` twice, at no API cost: once with the warmup turn replaced by a no-op, and once with a 4 × 90° look-around at the start. If the explanation is right, animal success should follow what is in view at reset in the first run and approach 100% in the second.
-2. **Run C1 on the same protocol.** Run C1 on all 29 cells at a commit matching this run. That isolates the controller.
-3. **Do a paired analysis for Track B.** On the 37 oracle-A episodes, a vision model can fail only by missing the target. On the oracle-D episodes, it can fail only by a false stop, which measures hallucination. Add per-question accuracy from the `gt` field that every `perception_call` logs.
-4. **`gt_stop` at 12,000 steps** is lower priority, because an agent that walks away from the target gains little from more steps.
-
-Not planned: an approach step, medium or hard difficulty, a 12,000-step oracle_llm run, and oracle captions.
+- In 4-3, water is not placed by creative16-v3.
+- **Desert:** all 15 desert start frames show a sand desert, which confirms biome id 2.
+- **Night:** the judge counts any ray hit as in view, even at night. We checked whether that counts targets too dark to see. The 12 night stop frames (3-1, 3-4, 4-1) are dark: median luminance 31 of 255, against 109 for day stop frames. But the pig or tree is plainly visible in every distinct one we inspected (7 trajectories).
 
 ## Files and reproduction
 
