@@ -2,8 +2,6 @@
 
 Appendix to the Track A results in [`README.md`](README.md). It covers this track only and was assembled from the Git history, the run outputs on the HPC and the agent session transcripts.
 
-> **[TODO]** marks facts only the track owner can supply. Delete any line you cannot back with a transcript, a log, a commit or your own work.
-
 ## 1. Tooling and division of work
 
 **Tools**
@@ -16,9 +14,9 @@ Appendix to the Track A results in [`README.md`](README.md). It covers this trac
 | Part | Human (track owner) | Agent |
 |---|---|---|
 | Question | Proposed running MP5 with perfect perception after a teammate found that MineLLM answers almost the same for every frame. | — |
-| Design | Set the protocol: creative16-v3 scenes only; easy difficulty; seeds 9/19/29/39/49; peaceful difficulty; 3,000 steps; no change to movement settings. Planned the A–E categories and the no-LLM `gt_stop` reference with the chat session. Required a written plan before any code change. **[TODO: other design choices]** | Proposed the hookup plan and the per-step judge for approval. |
+| Design | Set the protocol: creative16-v3 scenes only; easy difficulty; seeds 9/19/29/39/49; peaceful difficulty; 3,000 steps; no change to movement settings. Planned the A–E categories and the no-LLM `gt_stop` reference with the chat session. Required a written plan before any code change. Kept MP5's stock start-up turn in the main runs and tested it in a separate run instead of changing it. Dropped the no-turn arm and kept only the 4 × 90° look-around. Moved that run out of the interactive job into its own Slurm job (6 shards, 90 s apart, `--skip-done`, fixed time limit). Required the prediction (about 20–30/35 animal episodes) to be written into the README before results, and the analysis to split stops by step (0, 1–4, > 4) and pair episodes with stock `gt_stop`. Left teammates' unfinished results as empty cells. | Proposed the hookup plan and the per-step judge for approval. |
 | Scoring | Decided that a death is a failure (E) and is never rerun, and that only API or infrastructure failures may be rerun. Asked why timeouts pass under the paper's rule, which led to reporting "target found" alongside it. | Implemented the scoring. |
-| Code | Reviewed every change before it was kept. **[TODO: parts you wrote yourself]** | Wrote the oracle Percipient, the creative16 hookup, the report scripts, the start-up ablation and the 38 offline tests. |
+| Code | Reviewed every change before it was kept, and made small edits by hand: run flags and settings in the launch commands (tasks, seeds, step limit, worker count, `--skip-done` resumes), the OpenRouter key file on the cluster, and the wording of the write-up (Finding 6 is the owner's sentence). | Wrote the oracle Percipient, the creative16 hookup, the report scripts, the start-up ablation and the 40 offline tests. |
 | Runs | Chose the run configuration. Rotated the OpenRouter key and stored it on the cluster themselves. Decided how to resume the interrupted run. | Launched and monitored the jobs and read their logs. |
 | Analysis | Had the branch reviewed by the context-free session. Decided which review findings to accept. Withdrew the level comparison. Asked for the start-up ablation. | Computed the tables and ran the checks in §3. Drafted the README and this log. |
 
@@ -30,7 +28,7 @@ The task specs, the scene builder (`make_scene_env`) and the judge (`lfnav.gt.ju
 |---|---|---|---|
 | F1 | **Hid deaths.** It replaced a pilot wolf death with a rerun, then dropped deaths from the denominator. | The owner checked the pilot table against the paper's rule: a Hard row with no deaths looked too good. | Rule adopted: a death is E, counts as a failure and is never rerun. |
 | F2 | **Invented the environment.** It wrote its own biome table and `/summon` code. The table contradicted creative16 (for example, 1-2/1-3/1-4/2-2 are plains). | The owner compared the plan with the shared specs before anything ran. | Stopped; no results affected. Scenes come only from `make_scene_env`. |
-| F3 | **A metric that silently broke, with a test that shared the mistake.** `paper_success` required first met step = stop step, which is never true when every step is judged, so the script reported 0%. Deaths were also excluded. The agent's test used first met = stop = 0 and expected deaths excluded, so it passed. | 0% paper success contradicted 37 A episodes. **[TODO: who noticed]** | Fixed: target found = A/n and paper rule = (A+D)/n, with deaths in n. The test now has a met step before the stop and a death. |
+| F3 | **A metric that silently broke, with a test that shared the mistake.** `paper_success` required first met step = stop step, which is never true when every step is judged, so the script reported 0%. Deaths were also excluded. The agent's test used first met = stop = 0 and expected deaths excluded, so it passed. | 0% paper success contradicted 37 A episodes. The context-free review the owner commissioned listed it as a required fix. | Fixed: target found = A/n and paper rule = (A+D)/n, with deaths in n. The test now has a met step before the stop and a death. |
 | F4 | **Tied long runs to its own session.** On 2026-12-10 the workers died at 54/80 when the code-server job ended; the logs had no error. It happened again on 2026-12-21: the ablation runs started from the agent's shell died with the agent session at 1/80. | A status check found logs with no `done` line, and later no live processes. | Resumed with `--skip-done`. The ablation was relaunched detached (`setsid`), with a supervisor that restarts shards killed by infrastructure errors (Gradle cache lock timeouts at Minecraft launch). |
 | F5 | **Confident claims without support.** It wrote that the desert tasks "ran in a desert by the scene's own check" (circular), gave launch flags it had not checked, and claimed a cause the data did not show. | The agent's own review of its draft. | Rewritten to state only what the JSONs and logs show. The desert claim is now checked against frames (§3). |
 | F6 | **Wrong main cause of failure.** It wrote "exploration is the main failure" without tracing what runs before the first judged step: stock MP5's 90° warmup turn (also in the original code, `806ef30`), after which Find walks straight. Mobs inside the post-turn view were found 11/14 times; mobs elsewhere 1/41. | The context-free review compared spawn bearings with outcomes. The agent reproduced the table from the JSONs and located the warmup step before the write-up changed. | Findings rewritten; the report prints the bearing table. The cause is tested with a `gt_stop` look-around run (no turn; four judged 90° turns), against a prediction written before it ran. |
@@ -49,7 +47,10 @@ Infrastructure problems the agent diagnosed correctly:
 - Caught F1 and F2 by comparing with the paper's rule and the shared specs.
 - Defined "target found", the paper rule, and how deaths count.
 - Adjudicated the review, and required each finding to be reproduced from raw data before the write-up changed.
-- **[TODO: any other check you ran yourself]**
+- Asked whether "70/80" meant unfinished episodes. The answer (a success count, not a completion count) led to labelling every count with what it measures.
+- Checked Finding 6 against what an oracle can show (F8) and supplied the replacement sentence.
+- While merging the team's report draft, asked whether a timeout is a success or a failure. That led to checking the paper's exact wording and to F9.
+- Stopped the no-turn shards and required the remaining run to be reproducible: launch scripts, exact commands and the stock `gt_stop` episodes committed.
 
 **Checks run, and how strong each is**
 1. **An independent judge.** The shared judge scores every step from simulator state. *Limit:* the oracle reads the same rays, so B = 0 is not an independent check of the oracle.
