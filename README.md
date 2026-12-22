@@ -8,13 +8,17 @@ The project has three parts:
 2. **Preliminary observations in AI2-THOR.** On 33 recorded routes, we compare a fixed checklist with MP5-style active questioning, add a visual gate, test a depth check based on predicted 3D boxes, and compare vision-language models.
 3. **Indoor navigation (Cautious Approach, internally H2).** Coverage-based exploration (Frontier Gain), a visual gate, multi-turn verification, Target Memory, a short local approach and one recovery. On 300 AI2-THOR tasks it succeeds in **190 (63.3%)**, against 45 (15.0%) for a single-pass visual judge with the same model and exploration.
 
+[Indoor evaluation](thor_planner/experiments/indoor_300/) · [Main results](thor_planner/experiments/indoor_300/summary.csv) · [Component ablations](thor_planner/experiments/indoor_300/comparisons.csv) · [Run the policies](thor_planner/experiments/indoor_300/scripts/)
+
+![Cautious Approach. Frontier Gain explores the room. The Percipient verifies a candidate and the planner uses two accepted observations to guide the final approach.](thor_planner/experiments/indoor_300/assets/framework.svg)
+
 ## Branches
 
 Each part of the project was developed on its own branch. `master` is the integration branch.
 
 | Branch | Report section | What it contains |
 | --- | --- | --- |
-| `master` | All | Default branch, at the same commit as `feat/mp5-creative16-hookup`. Holds the MP5 code base, the Minecraft oracle study, and the frozen Cautious Approach evaluation merged from `freeze/h2-300`. It does **not** contain the offline study code added to `feat/thor-planner` after 2026-12-05. |
+| `master` | All | Integration branch for the Minecraft oracle study, Cautious Approach, and the 300-task comparison with the direct baseline and six ablations. The 33-route replay code is on `feat/thor-planner`. |
 | `reproduce_MP5` | Background | Reproduction setup for the original MP5 loop: MineDojo environment, MineLLM service helpers and pinned weights (`models.lock.json`), OpenRouter clients, a process-task Parser, and an experimental MineDreamer performer bridge (`minedreamer_bridge/`, kept off the main path). |
 | `integration/b-parser-memory` | Background | Built on `reproduce_MP5`. Adds a batch Parser runner and report, and a multi-episode integration job that starts one MineLLM server per job. |
 | `context-tasks` | III | Built on `integration/b-parser-memory`. Runs MP5's Table 3 context-dependent tasks through the original pipeline: task settings (`configs/context_tasks.json`), a pinned MineLLM caption checkpoint, peaceful difficulty, environment checks, a judging page, and report and rerun tools (`slurm/submit_table3.sh`, `tools/table3_report.py`). |
@@ -31,7 +35,7 @@ reproduce_MP5 ── integration/b-parser-memory ── context-tasks
 thor_mp5 task construction ── feat/thor-gated-boundary-reset
         │                        (its tree is copied into thor_planner/)
         └── feat/thor-planner ──(PR #2, 2026-12-05)── freeze/h2-300 ──(PR #3)──┐
-                                                                               ├── feat/mp5-creative16-hookup = master
+                                                                               ├── feat/mp5-creative16-hookup ── master
                                      MP5 creative16 oracle work ───────────────┘
 ```
 
@@ -60,7 +64,8 @@ thor_planner/                 AI2-THOR navigation
   construct/                  Cautious Approach, Frontier Gain, verifiers, single-task entry point
   prompts/                    gate, active questioning and checklist prompts
   make_construct_pkg/         conditional task generator and its environment notes
-  experiments/h2_300/         frozen 300-task evaluation, ablations and verify.py
+  experiments/h2_300/         300 task definitions, initial states, full model and earlier experiments
+  experiments/indoor_300/     direct baseline, six ablations, paired estimates and policy runners
   CAUTIOUS_APPROACH.md        controller description and run instructions
 Image/                        figures from the original MP5 project
 ```
@@ -76,19 +81,31 @@ On `feat/thor-planner`, `thor_planner/construct/` additionally holds the offline
 | IV-A, IV-B. Task design and scoring | `feat/thor-gated-boundary-reset` | `thor_mp5/make_construct_pkg/`, `thor_mp5/construct/` |
 | IV-C. Preliminary observations | `feat/thor-planner` | `thor_planner/construct/judge_offline.py`, `depth_filter.py`, `compare_runs.py`, `thor_planner/prompts/` |
 | V. Method | `freeze/h2-300` | `thor_planner/construct/cautious_approach.py`, `frontier_gain.py`, `approach_vision.py`, `verifiers.py` |
-| VI. Indoor evaluation | `freeze/h2-300` | `thor_planner/experiments/h2_300/` |
+| VI. Indoor evaluation | `master` | [Baseline, full model and ablations](thor_planner/experiments/indoor_300/) · [Task states and full model records](thor_planner/experiments/h2_300/) |
 
 ## Quick start
 
-### Check the frozen indoor results (no simulator, no API)
+### Verify the indoor evaluation offline
+
+Run these commands from the repository root with Python 3.10 or later. Both use only the standard library.
+
+```bash
+python3 thor_planner/experiments/indoor_300/verify.py
+```
+
+This checks all 300 baseline decisions and 1,781 available task–ablation pairs, then recomputes the main results and paired comparisons. The full model scores **63.3%** and the baseline **15.0%**. They average 246.1 and 64.6 model requests per task, respectively, including cache hits. See [evaluation details](thor_planner/experiments/indoor_300/) for the denominators and confidence intervals.
+
+To check the original task and controller archive separately, run
 
 ```bash
 python3 thor_planner/experiments/h2_300/verify.py
 ```
 
-The script checks file digests, the protocol, the task manifest, initial states, stop records and scores, and recomputes the success rates. It needs Python 3.10 or later and no extra packages.
+This second check covers the original file digests, protocol, task manifest, initial states and full-model stop records.
 
 ### Run one AI2-THOR task
+
+To run a specific task from the 300-task manifest, follow the [policy runner instructions](thor_planner/experiments/indoor_300/scripts/). The example below generates a task from a seed.
 
 Set up the simulator as described in `thor_planner/make_construct_pkg/README.md` (on a headless GPU server, set `THOR_PLATFORM=CloudRendering`), then set `DASHSCOPE_API_KEY` in your environment. This calls Qwen3-VL-Plus and is billed.
 
