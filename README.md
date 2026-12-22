@@ -1,120 +1,132 @@
-# MP5_plus
+# MP5_plus: Revisiting MP5 for Object Search in Minecraft and AI2-THOR
 
-A fork of [MP5](https://arxiv.org/abs/2312.07472v2) (CVPR 2024, [project page](https://iranqin.github.io/MP5.github.io/)), a Minecraft agent built on [MineDojo](https://github.com/MineDojo/MineDojo).
+This repository holds the code, configurations and frozen results for our Computer Vision course project (Agent Track). We start from [MP5](https://arxiv.org/abs/2312.07472) (Qin et al., CVPR 2024), a Minecraft agent that checks its progress by asking a visual model a sequence of questions, and study how this active perception transfers to object search.
 
-Two tracks:
+The project has three parts:
 
-1. **Baseline.** The original MP5 decision loop, with YAML configs, per-episode logs, batch evaluation, and Slurm templates. `MP5_agent/agent/prompts/` is unchanged.
-2. **LLM-free navigation.** [`lfnav/`](lfnav/README.md) solves the 16 creative tasks without a language model on the control path. Short crafting chains are not implemented.
+1. **Minecraft.** We rerun MP5's 16 context-dependent tasks on shared scripted scenes and replace the visual answerer with an oracle that reads the simulator state. Even with perfect answers, the agent times out in 38 of 80 episodes without ever submitting a qualifying view.
+2. **Preliminary observations in AI2-THOR.** On 33 recorded routes, we compare a fixed checklist with MP5-style active questioning, add a visual gate, test a depth check based on predicted 3D boxes, and compare vision-language models.
+3. **Indoor navigation (Cautious Approach, internally H2).** Coverage-based exploration (Frontier Gain), a visual gate, multi-turn verification, Target Memory, a short local approach and one recovery. On 300 AI2-THOR tasks it succeeds in **190 (63.3%)**, against 45 (15.0%) for a single-pass visual judge with the same model and exploration.
 
-## AI2-THOR navigation
+## Branches
 
-[Cautious Approach (H2)](thor_planner/CAUTIOUS_APPROACH.md) uses Frontier Gain and multi-turn visual verification. The [frozen 300-task evaluation](thor_planner/experiments/h2_300/README.md) records 190 successes (63.3%), with the [report](thor_planner/experiments/h2_300/MP5_H2_report.pdf), initial states, per-task outcomes and offline checks.
+Each part of the project was developed on its own branch. `master` is the integration branch.
 
-## Baseline
+| Branch | Report section | What it contains |
+| --- | --- | --- |
+| `master` | All | Default branch, at the same commit as `feat/mp5-creative16-hookup`. Holds the MP5 code base, the Minecraft oracle study, and the frozen Cautious Approach evaluation merged from `freeze/h2-300`. It does **not** contain the offline study code added to `feat/thor-planner` after 2026-12-05. |
+| `reproduce_MP5` | Background | Reproduction setup for the original MP5 loop: MineDojo environment, MineLLM service helpers and pinned weights (`models.lock.json`), OpenRouter clients, a process-task Parser, and an experimental MineDreamer performer bridge (`minedreamer_bridge/`, kept off the main path). |
+| `integration/b-parser-memory` | Background | Built on `reproduce_MP5`. Adds a batch Parser runner and report, and a multi-episode integration job that starts one MineLLM server per job. |
+| `context-tasks` | III | Built on `integration/b-parser-memory`. Runs MP5's Table 3 context-dependent tasks through the original pipeline: task settings (`configs/context_tasks.json`), a pinned MineLLM caption checkpoint, peaceful difficulty, environment checks, a judging page, and report and rerun tools (`slurm/submit_table3.sh`, `tools/table3_report.py`). |
+| `feat/mp5-creative16-hookup` | III | MP5 on the shared `creative16-v3` scenes: scene hookup, the oracle Percipient, a per-step judge, a no-LLM `gt_stop` reference, the start-up turn ablation, launch scripts, and results (`result/creative16_oracle_llm/`, `result/creative16_gt_stop/`). The report cites revision `7acd4e4`. |
+| `feat/thor-gated-boundary-reset` | IV | AI2-THOR task construction and the first online controller. `thor_mp5/` holds the conditional task generator, scene building, the fixed-checklist (B) and active-questioning (C) verifiers, and a gated verifier with a boundary approach and batch evaluation. |
+| `feat/thor-planner` | IV-C | The preliminary observations. `thor_planner/` records frontier routes once and judges the same frames offline, with the gate, B and C, red-box localization, the 3D-box depth check, run comparisons, and an OpenAI-compatible endpoint for GPT-6 Sol. It also keeps an earlier text-only planner experiment that was later removed. |
+| `freeze/h2-300` | V, VI | Cautious Approach and Frontier Gain, frozen at revision `794fee0` with 300 matched task states, per-task outcomes, ablation data and an offline verification script. |
 
-Task files (`MP5_agent/agent/tasks/`) list pre-decomposed subgoals. The released code has no Parser and no shared Knowledge Memory. The file lists the final goal first; `run_agent.py` runs `task_list[::-1]`.
+Lineage, oldest first:
 
-Each subgoal loops until success or 300 retries:
+```
+reproduce_MP5 ── integration/b-parser-memory ── context-tasks
 
-- **Plan.** A text LLM (default `gpt-4-0613`) returns a JSON workflow from the subgoal, inventory, ground/underground, up to two past plans, and the last failure note. Unparseable JSON is retried 5 times.
-- **Execute.** A code check compares the inventory with the action's tool and materials. The performer then runs `find`, `move_to`, `mine`, `craft`, or `dig_down`. `fight`, `equip`, `apply`, `place`, and `dig_up` do not change the game.
-- **`find`.** Above ground, every step sends the RGB frame to perception. Active mode uses a text LLM to ask the next question and MineLLM or `gpt-4-vision-preview` to answer it. Underground `find` uses voxels only. Hitting the exploration cap does not raise; the rest of the workflow still runs.
-- **Check.** A text LLM (default `gpt-3.5-turbo-0613`) returns `success`, `feedback`, and `suggestion`. Failure goes back to planning.
-- **Memory.** A successful workflow is stored for this episode only and retrieved by subgoal embedding.
+thor_mp5 task construction ── feat/thor-gated-boundary-reset
+        │                        (its tree is copied into thor_planner/)
+        └── feat/thor-planner ──(PR #2, 2026-12-05)── freeze/h2-300 ──(PR #3)──┐
+                                                                               ├── feat/mp5-creative16-hookup = master
+                                     MP5 creative16 oracle work ───────────────┘
+```
 
-MineDojo defaults (`configs/code_default.yaml`): `harvest` / `diamond`, 512×820, biome `forest`, break speed ×100, 6 dirt and 6 coal, `max_steps` 12000. `configs/strict.yaml` uses an empty inventory, break speed ×1, and a random biome. RGB is used only inside `find`. The 11³ voxel crop and 24×24 LiDAR are used only by the scripted mover.
+`feat/thor-planner` kept going after PR #2. Its offline study commits (2026-12-06 to 2026-12-10) are only on that branch.
 
-An episode ends on success, 300 retries (`fail`), the step limit (`timeout` or `timeout_in_find`), death, or an exception. Process-task success is the final inventory item, checked in code. Creative-task `success` stays `null` in the original loop; the automatic judge is in `lfnav`.
+New experiments should start a new branch and a new result directory, so the frozen snapshots stay comparable.
 
-| Role | Default | Config |
-|---|---|---|
-| Planner | `gpt-4-0613` | `models.planner` |
-| Perception questions | `gpt-4-0613` | `models.percipient_question` |
-| Vision answers | MineLLM or `gpt-4-vision-preview` | `percipient.*` |
-| Completion check | `gpt-3.5-turbo-0613` | `models.patroller` |
-| Memory embedding | `OpenAIEmbeddings()` | `agent/llm_factory.py` |
+## Repository structure (`master`)
 
-`--gpt_model_name` overrides the planner, patroller, and question generator only. Record the models actually served. MineLLM samples (`temperature=1.0`, `top_p=0.9`). Most API calls come from `find`. Exploration is a random walk. The original patroller retry path calls the LLM with the wrong arguments, so a second exception ends the episode as `error`.
+```
+MP5_agent/agent/              original MP5 loop: Planner, Patroller, Percipient, Performer, memory
+  tasks/{creative,process}/   pre-decomposed task files
+  utils/ground_truth.py       oracle answers read from simulator rays and stats
+Minedojo environment/         MineDojo image setup and smoke test (SETUP_MINEDOJO.md)
+configs/                      run configs (code_default.yaml, strict.yaml, openrouter.yaml, seeds)
+benchmark/creative16/         shared protocol for the 16 creative find-tasks: manifest, result schema
+eval/                         batch runners, creative16 runner, report, breakdown, ablation, W&B upload
+result/
+  creative16_oracle_llm/      oracle Percipient run: 80 episodes, summary, report
+  creative16_gt_stop/         no-LLM reference run that stops at the first qualifying frame
+slurm/                        job templates; slurm/creative16/ holds the creative16 launch scripts
+docs/oracle_percipient.md     what the oracle reports and how to run it
+tools/                        task validation and offline tests
+thor_mp5/                     AI2-THOR task construction and verifiers
+thor_planner/                 AI2-THOR navigation
+  construct/                  Cautious Approach, Frontier Gain, verifiers, single-task entry point
+  prompts/                    gate, active questioning and checklist prompts
+  make_construct_pkg/         conditional task generator and its environment notes
+  experiments/h2_300/         frozen 300-task evaluation, ablations and verify.py
+  CAUTIOUS_APPROACH.md        controller description and run instructions
+Image/                        figures from the original MP5 project
+```
+
+On `feat/thor-planner`, `thor_planner/construct/` additionally holds the offline study scripts: `record_trajectories.py`, `infer_offline.py`, `judge_offline.py`, `localize_recall.py`, `analyse_boxes.py`, `render_masks.py`, `depth_filter.py` and `compare_runs.py`.
+
+## Report sections and code
+
+| Report section | Branch | Where to look |
+| --- | --- | --- |
+| III. Minecraft with an oracle Percipient | `feat/mp5-creative16-hookup` | `eval/run_creative16.py`, `MP5_agent/agent/utils/ground_truth.py`, `result/creative16_*` |
+| III. MP5 Table 3 context tasks | `context-tasks` | `configs/context_tasks.json`, `slurm/submit_table3.sh`, `tools/table3_report.py` |
+| IV-A, IV-B. Task design and scoring | `feat/thor-gated-boundary-reset` | `thor_mp5/make_construct_pkg/`, `thor_mp5/construct/` |
+| IV-C. Preliminary observations | `feat/thor-planner` | `thor_planner/construct/judge_offline.py`, `depth_filter.py`, `compare_runs.py`, `thor_planner/prompts/` |
+| V. Method | `freeze/h2-300` | `thor_planner/construct/cautious_approach.py`, `frontier_gain.py`, `approach_vision.py`, `verifiers.py` |
+| VI. Indoor evaluation | `freeze/h2-300` | `thor_planner/experiments/h2_300/` |
+
+## Quick start
+
+### Check the frozen indoor results (no simulator, no API)
+
+```bash
+python3 thor_planner/experiments/h2_300/verify.py
+```
+
+The script checks file digests, the protocol, the task manifest, initial states, stop records and scores, and recomputes the success rates. It needs Python 3.10 or later and no extra packages.
+
+### Run one AI2-THOR task
+
+Set up the simulator as described in `thor_planner/make_construct_pkg/README.md` (on a headless GPU server, set `THOR_PLATFORM=CloudRendering`), then set `DASHSCOPE_API_KEY` in your environment. This calls Qwen3-VL-Plus and is billed.
+
+```bash
+python -m pip install -r thor_planner/make_construct_pkg/requirements.txt openai
+python thor_planner/construct/run_cautious_approach.py \
+  --room bathroom --level 1 --seed 4000000 \
+  --policy cautious --output /tmp/mp5-cautious-4000000
+```
+
+Each run writes `trace.jsonl` (one decision per frame), `decision.json` (stop step, stop reason, local actions) and `result.json` (task, start pose and score). A task succeeds when the agent stops with at least 100 pixels of the target in view and within 1.5 m of it.
+
+### Run MP5 with the oracle Percipient (no MineLLM, no GPU)
+
+```bash
+python3 eval/run_batch.py --config configs/openrouter.yaml \
+  --tasks MP5_agent/agent/tasks/creative --seeds configs/seeds_example.txt \
+  --out <output_dir> --answer-model oracle --answer-method active
+```
+
+`--answer-method caption` gives the caption-based baseline instead of active questioning. The creative16 runs in the report used `eval/run_creative16.py` through `slurm/creative16/run.sh`, as recorded in `slurm/creative16/LAUNCH.md`.
+
+### Offline tests
 
 ```bash
 python3 tools/validate_tasks.py && python3 tools/test_offline.py
-
-export OPENAI_API_KEY=...
-cd MP5_agent/agent
-python3 run_agent.py --config ../../configs/code_default.yaml \
-  --task tasks/process/craft_wooden_pickaxe.json --seed 10001 \
-  --out_dir /scratch/$USER/mp5_runs/smoke/craft_wooden_pickaxe/10001 \
-  --mllm_url http://127.0.0.1:25541/image --answer_method active --answer_model mllm
-
-python3 eval/run_batch.py --config configs/code_default.yaml \
-  --tasks MP5_agent/agent/tasks/process --seeds configs/seeds_example.txt \
-  --out /scratch/$USER/mp5_runs/run1 --workers 1 \
-  --mllm-url http://127.0.0.1:25541/image --skip-done
 ```
 
-The key is read only from `OPENAI_API_KEY` (optional `OPENAI_BASE_URL`). `--openai_key` is ignored. `run_episode` changes into `MP5_agent/agent` so prompt paths resolve. `--answer_model gpt-vision` skips the MineLLM server.
+## Environment and external assets
 
-Each episode writes `OUT/<task>/<seed>.json` and `.events.jsonl`, plus `images/`, `video/` (if `save_frames`), `logs/`, and `memory/`. A run writes `run_meta.json` and `summary.csv`. Writes are atomic; `--skip-done` resumes.
+- **Minecraft:** Python 3.9 or later, JDK 8, Xvfb, [MineDojo](https://docs.minedojo.org/), and `MP5_agent/requirements.txt`. See `Minedojo environment/SETUP_MINEDOJO.md`.
+- **MineLLM** (only for the original Percipient): code from [IranQin/LAMM](https://github.com/IranQin/LAMM), weights from [IranQin/MineLLM](https://huggingface.co/IranQin/MineLLM), Vicuna-13B-v1.5 and the MineCLIP image encoder. The server listens on port 25541.
+- **AI2-THOR:** version 5.0. The first run downloads the Unity build (about 1 GB).
+- **API keys** are read from environment variables (`OPENAI_API_KEY`, `OPENAI_BASE_URL`, `DASHSCOPE_API_KEY`, `VLM_API_KEY`, `VLM_BASE_URL`). Keys, weights, container images and cluster accounts are never committed. Fill in Slurm account and partition locally.
 
-| Tasks | Success in the original loop |
-|---|---|
-| `tasks/creative/` (`1-1` … `4-4`) | `null` (self-report and a ground-truth snapshot) |
-| `tasks/process/` (pickaxes, ore, ingot, diamond) | final item in the inventory |
+## Team
 
-Item names follow `update_*_name` in `utils/common_utils.py`.
-
-## LLM-free navigator
-
-`lfnav` is Track A: conditional object navigation on those 16 creative tasks. Details, the task transcription, and the job order are in [lfnav/README.md](lfnav/README.md), [lfnav/tasks/README.md](lfnav/tasks/README.md), and [lfnav/slurm/README.md](lfnav/slurm/README.md).
-
-A frame becomes a scene state, the matcher checks the task conditions, and a policy emits a short action chunk. The controller turns that into environment steps. MineLLM is only an HTTP baseline with fixed questions. The original agent is not started here; `make_policy("mp5")` points back at `eval/run_batch.py`.
-
-Primary success (**SR-b**): the agent stops, the target is in view, distance is at most 3 blocks, and every condition holds. **SR-a** drops the distance check. A stop that fails SR-a is a false stop. SPL is `SR-b * d / max(L, d)` with straight-line `d`. Timeout is 3000 steps.
-
-Policies: **C0** random walk, **C1** rules, **joint** A+C2 on frozen DINOv2. **C3** is unimplemented. The comparisons in `configs/lfnav/matrix.yaml` are MineLLM+C0, DINOv2+C0/C1/C2, and ground-truth+C1/C2.
-
-```bash
-python3 -m unittest discover -s lfnav/tests
-python3 lfnav/policy/train_joint.py --dry-run
-```
-
-Those commands need no MineDojo and no GPU. Real collection, training, and eval are the Slurm scripts under `lfnav/slurm/`. Account and partition are blank; fill them locally. Data defaults to `/scratch/$USER/lfnav/`.
-
-Before a MineDojo run: probe the observation (`lfnav/gt/probe_obs.py`), fit the camera (`lfnav/gt/calibrate_camera.py`), and set `actions.confirmed` only after the action vectors match. Until then, named actions on the real environment raise. Tree labels match the fragments `log`, `leaves`, and `wood` until the probe shows the real block names.
-
-## Layout
-
-```
-configs/                 baseline YAML; configs/lfnav/ for the navigator
-eval/                    run_batch.py, summarize.py
-lfnav/                   LLM-free navigator, tests, and Slurm templates
-slurm/                   baseline CPU / GPU templates (slurm/README.md)
-Minedojo environment/    image setup and a MineDojo smoke test
-MP5_agent/agent/         original loop, prompts, tasks/{creative,process}/
-tools/                   validate_tasks.py, test_offline.py
-```
-
-Do not edit `MP5_agent/agent/structured_actions copy.py`. `LAMM/`, weights, `*.sif`, overlays, and key files stay out of git.
-
-## External assets
-
-- MineLLM code: [IranQin/LAMM](https://github.com/IranQin/LAMM), cloned as `LAMM/`.
-- Weights, pinned in `models.lock.json`: [IranQin/MineLLM](https://huggingface.co/IranQin/MineLLM) (`Mine_52k_Vicuna_13b_v1.5_epoch_3_mlp2x_gelu/pytorch_model.pt`), [lmsys/vicuna-13b-v1.5](https://huggingface.co/lmsys/vicuna-13b-v1.5), and `mineclip_image_encoder_vit-B_196tokens.pth`.
-- From `LAMM/src`, the server expects `../ckpt/<folder>/pytorch_model.pt`, `../model_zoo/vicuna_ckpt/13b_v1.5/`, `../model_zoo/mineclip_ckpt/mineclip_image_encoder_vit-B_196tokens.pth`, and `../images/`.
-- Start with `python mllm_api_mc_v1.5.py` in `LAMM/src`. It listens on port 25541. `POST /image` takes `file`, `text`, and `is_del`, and returns `{"answer": ...}`. fp16 needs about 27 GB. Do not use LAMM's `src/scripts/mllm_api_slurm.sh`.
-- Offline perception data: [IranQin/MP5_dataset](https://huggingface.co/datasets/IranQin/MP5_dataset).
-
-## Environment
-
-Python ≥ 3.9, JDK 8, Xvfb, [MineDojo](https://docs.minedojo.org/sections/getting_started/install.html#prerequisites), and `MP5_agent/requirements.txt`. Image setup is in [`Minedojo environment/SETUP_MINEDOJO.md`](Minedojo%20environment/SETUP_MINEDOJO.md). The MineLLM server wants Python 3.10, PyTorch 1.13.1, `transformers==4.31.0`, `flask`, and `flask_cors`. Navigator training uses `lfnav/requirements-train.txt` (PyTorch 2.x) and is separate from the MineDojo image. Slurm account and partition stay in your local env, not in the repo.
-
-## Known issues
-
-- Patroller retry-on-exception uses the wrong call signature (original code).
-- `openai.api_base` is process-wide.
-- MineLLM flags in `slurm/eval_gpu_minellm.sbatch` are placeholders.
-- `lfnav` camera field of view, several observation keys, and action vectors are still unconfirmed.
+Yuxin He, Siyuan Liu, Wenjie Zhou, Junzhuo Lu and Yuchen Le, New York University.
 
 ## Citation
 
