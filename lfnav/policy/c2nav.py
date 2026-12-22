@@ -1199,12 +1199,12 @@ def scene_from_perception(a, spec: dict, bearings: np.ndarray, ignore=None, cfg:
             direction = {"left": 0.0, "center": 0.0, "right": 0.0}
             distance = {key: 0.0 for key in DIST_BIN_NAMES}
         else:
-            if yaw < -20:
-                direction = {"left": 1.0, "center": 0.0, "right": 0.0}
-            elif yaw > 20:
-                direction = {"left": 0.0, "center": 0.0, "right": 1.0}
-            else:
-                direction = {"left": 0.0, "center": 1.0, "right": 0.0}
+        if yaw < -20:
+            direction = {"left": 1.0, "center": 0.0, "right": 0.0}
+        elif yaw > 20:
+            direction = {"left": 0.0, "center": 0.0, "right": 1.0}
+        else:
+            direction = {"left": 0.0, "center": 1.0, "right": 0.0}
             probs = softmax_last(dist_logit[i])
             distance = {DIST_BIN_NAMES[j]: float(probs[j]) for j in range(len(DIST_BIN_NAMES))}
         objects[name] = ObjectBelief(present=1.0 if visible else 0.0, direction=direction, distance=distance)
@@ -1281,17 +1281,17 @@ class C2NavAgent(Policy):
             self.spec["obs_source"] = self.obs_source
             self._ignore_hw = self._hud_ignore_map()
         if self.obs_source != OBS_GT:
-            from lfnav.perception.encoder import FakeEncoder, load_encoder
+        from lfnav.perception.encoder import FakeEncoder, load_encoder
 
             enc_name = nav.get("encoder")
             if enc_name is None:
                 enc_name = (self.cfg.get("perception") or {}).get("encoder")
             if enc_name is None:
                 enc_name = "fake"
-            if self.cfg.get("dry_run") or enc_name in ("fake", "dry-run") or torch is None:
-                self.encoder = FakeEncoder(dim=int(self.spec["dim"]), grid=tuple(self.spec["grid"]))
-            else:
-                self.encoder = load_encoder(enc_name, self.cfg)
+        if self.cfg.get("dry_run") or enc_name in ("fake", "dry-run") or torch is None:
+            self.encoder = FakeEncoder(dim=int(self.spec["dim"]), grid=tuple(self.spec["grid"]))
+        else:
+            self.encoder = load_encoder(enc_name, self.cfg)
         if torch is not None and self.model is None:
             self.model = C2NavNet(self.spec)
             self.model.eval()
@@ -1495,8 +1495,8 @@ class C2NavAgent(Policy):
             torch = self._torch
             a = self._last_a
             if a is None and self._tokens is not None:
-                device = next(self.model.parameters()).device
-                with torch.no_grad():
+            device = next(self.model.parameters()).device
+            with torch.no_grad():
                     tokens = torch.from_numpy(np.asarray(self._tokens, np.float32)).unsqueeze(0).to(device)
                     a = self.model.perception(tokens)
                 self._last_a = a
@@ -1619,4 +1619,4 @@ class C2NavAgent(Policy):
         self.time_policy += time.perf_counter() - t_pol
         if gate == STOP_GATE_STOP:
             return PolicyOutput(stop=True, info=info)
-        return PolicyOutput(action_chunk=actions, info=info)
+            return PolicyOutput(action_chunk=actions, info=info)
