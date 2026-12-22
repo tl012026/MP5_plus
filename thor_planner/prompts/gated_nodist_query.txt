@@ -1,0 +1,8 @@
+My information is as follows:
+- task:
+{task_text}
+- questions and answers about this image:
+{qa_history}
+
+The gate has already confirmed that the object is within about 1.5 m. Do not ask about distance.
+Ask your question. Remember to follow the response format.

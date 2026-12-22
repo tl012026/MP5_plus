@@ -197,6 +197,15 @@ def diagnostic_truth(event, item, task):
                 nearest_visible_same_type=nearest, position=item.get("agent_pos"), yaw=item.get("agent_yaw"))
 
 
+def gate_answer(log):
+    """Raw gate reply. Active and fixed have no gate, so this is empty."""
+    for call in log.get("calls") or []:
+        if call.get("role") == "gate":
+            raw = call.get("raw")
+            return raw.strip() if isinstance(raw, str) else raw
+    return None
+
+
 def write_diagnostic(output, row, move=None):
     # Motion fields refer to the action leaving this row. arrived_by_approach describes its input.
     if row is None:
@@ -206,6 +215,17 @@ def write_diagnostic(output, row, move=None):
         print(json.dumps(row), file=output, flush=True)
 
 
+def append_trace(path, row, move=None):
+    """One JSONL row per live step, including the step where the run stops."""
+    if path is None or row is None:
+        return
+    recorded = dict(row)
+    recorded.update(approach_attempted=move is not None, approach_succeeded=bool(move and move[0]))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(recorded) + "\n")
+
+
 def request_body(args):
     """Disable thinking on every call when the run asks for it."""
     if getattr(args, "no_thinking", False):
@@ -213,22 +233,88 @@ def request_body(args):
     return getattr(args, "extra_body", None)
 
 
-def _absorb_calls(source, stage_usage):
-    take = getattr(source, "take_calls", None)
-    if take is None:
-        return []
-    absorbed = []
-    for call in take():
-        stage_name = call.get("role") or "planner"
-        stage = stage_usage.setdefault(
-            stage_name, dict(api_calls=0, prompt_tokens=0, completion_tokens=0),
-        )
-        stage["api_calls"] += 1
-        for key in ("prompt_tokens", "completion_tokens"):
-            value = call.get(key)
-            stage[key] = None if value is None or stage[key] is None else stage[key] + value
-        absorbed.append(call)
-    return absorbed
+def view_tags(step, gate_yes, accepted, stopped):
+    """Tags for the views saved from one live frame."""
+    tags = []
+    if step == 1 or step % 10 == 0:
+        tags.append("periodic")
+    if gate_yes:
+        tags.append("gate_yes")
+    if accepted:
+        tags.append("accepted")
+    if stopped:
+        tags.append("stop")
+    return tags
+
+
+def save_views(frame_dir, step, rgb, tags):
+    if frame_dir is None or not tags:
+        return
+    frame_dir.mkdir(parents=True, exist_ok=True)
+    for tag in tags:
+        live._save_jpg(rgb, frame_dir / f"step{step:03d}_{tag}.jpg")
+
+
+def _xz(point):
+    if not isinstance(point, dict) or "x" not in point or "z" not in point:
+        return None
+    return (float(point["x"]), float(point["z"]))
+
+
+def _role_positions(event, task):
+    metadata = getattr(event, "metadata", None) or {}
+    by_id = {obj.get("objectId"): obj for obj in metadata.get("objects") or []}
+    found = {}
+    for role, oid in (task.get("roles") or {}).items():
+        point = _xz((by_id.get(oid) or {}).get("position"))
+        if point is not None:
+            found[role] = point
+    return found
+
+
+def save_trajectory_map(path, route, roles):
+    """Top-down map from agent and object positions in THOR metadata."""
+    from PIL import Image, ImageDraw
+    target = roles.get("target")
+    distractors = [point for role, point in roles.items() if role != "target"]
+    points = list(route)
+    if target is not None:
+        points.append(target)
+    points.extend(distractors)
+    if not points:
+        return
+    xs = [point[0] for point in points]
+    zs = [point[1] for point in points]
+    min_x, max_x = min(xs), max(xs)
+    min_z, max_z = min(zs), max(zs)
+    span = max(max_x - min_x, max_z - min_z, 1.0)
+    size, margin = 640, 48
+    scale = (size - 2 * margin) / span
+
+    def pixel(point):
+        return (margin + (point[0] - min_x) * scale, size - margin - (point[1] - min_z) * scale)
+
+    image = Image.new("RGB", (size, size), "white")
+    draw = ImageDraw.Draw(image)
+    if len(route) >= 2:
+        draw.line([pixel(point) for point in route], fill=(30, 30, 30), width=2)
+    for point in route:
+        x, y = pixel(point)
+        draw.ellipse((x - 2, y - 2, x + 2, y + 2), fill=(30, 30, 30))
+    if route:
+        x, y = pixel(route[0])
+        draw.rectangle((x - 7, y - 7, x + 7, y + 7), outline=(20, 90, 200), width=3)
+        draw.text((x + 10, y - 8), "start", fill=(20, 90, 200))
+    if target is not None:
+        x, y = pixel(target)
+        draw.ellipse((x - 8, y - 8, x + 8, y + 8), outline=(20, 140, 40), width=3)
+        draw.text((x + 10, y - 8), "target", fill=(20, 140, 40))
+    for index, point in enumerate(distractors, start=1):
+        x, y = pixel(point)
+        draw.ellipse((x - 6, y - 6, x + 6, y + 6), outline=(180, 40, 40), width=3)
+        draw.text((x + 10, y - 8), f"distractor {index}", fill=(180, 40, 40))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    image.save(path, quality=92)
 
 
 def evaluate(events, task, args, frame_path, client=None, trace=None, diagnostic=None):
@@ -239,7 +325,6 @@ def evaluate(events, task, args, frame_path, client=None, trace=None, diagnostic
     stop_roles = None
     reason = "explored_all"
     verify = RUN_VERIFIERS[args.verifier]
-    source = events
     events = iter(events)
     body = request_body(args)
     approach_steps = getattr(args, "approach_steps", 0)
@@ -252,6 +337,9 @@ def evaluate(events, task, args, frame_path, client=None, trace=None, diagnostic
     row = previous_estimate = None
     request_moves = 0
     passed, skipped = [], []
+    route, role_pos = [], {}
+    frame_dir = getattr(args, "frame_dir", None)
+    trace_path = getattr(args, "trace_path", None)
     stage_usage = {name: dict(api_calls=0, prompt_tokens=0, completion_tokens=0)
                    for name in ("gate", "active")}
     while steps < args.max_steps:
@@ -263,6 +351,7 @@ def evaluate(events, task, args, frame_path, client=None, trace=None, diagnostic
         if move and move[1]:
             trigger_distances.append(previous_estimate)
         write_diagnostic(diagnostic, row, move)
+        append_trace(trace_path, row, move)
         row = None
         if event is None:
             break
@@ -270,6 +359,10 @@ def evaluate(events, task, args, frame_path, client=None, trace=None, diagnostic
         steps += 1
         request_moves = 0
         item = live._snapshot(event, task, steps, frame_path.name)
+        agent = _xz(item.get("agent_pos"))
+        if agent is not None:
+            route.append(agent)
+        role_pos.update(_role_positions(event, task))
         rgb = event.frame
         if args.verifier != "gt":
             live._save_jpg(rgb, frame_path)
@@ -312,32 +405,28 @@ def evaluate(events, task, args, frame_path, client=None, trace=None, diagnostic
                     request_moves = approach_steps
                 else:
                     boundary_skips += 1
-        if diagnostic is not None:
-            row = dict(step=steps, gate_passed=log.get("gate_passed"), accepted=decision["accept"],
-                       estimated_distance=previous_estimate, qa_trace=decision.get("qa_trace", []),
-                       arrived_by_approach=arrived, window_reset=reset, window_accept_steps=list(window),
-                       stopped=stop_step is not None, ground_truth=diagnostic_truth(event, item, task))
+        if diagnostic is not None or trace_path is not None:
+            row = dict(step=steps, gate_answer=gate_answer(log), gate_passed=log.get("gate_passed"),
+                       accepted=decision["accept"], estimated_distance=previous_estimate,
+                       qa_trace=decision.get("qa_trace", []), position=item.get("agent_pos"),
+                       yaw=item.get("agent_yaw"), arrived_by_approach=arrived, window_reset=reset,
+                       window_accept_steps=list(window), stopped=stop_step is not None,
+                       ground_truth=diagnostic_truth(event, item, task))
         step_log = getattr(args, "step_log", None)
-        if step_log and args.verifier != "gt" and not hasattr(source, "observe"):
+        if step_log and args.verifier != "gt":
             with open(step_log, "a", encoding="utf-8") as handle:
                 handle.write(json.dumps({"step": steps, "accept": bool(decision["accept"])}) + "\n")
-        if hasattr(source, "observe"):
-            decision["stopped"] = stop_step is not None
-            source.observe(steps, item, decision, frame_path)
-        for call in _absorb_calls(source, stage_usage):
-            calls += 1
-            prompt = call.get("prompt_tokens")
-            completion = call.get("completion_tokens")
-            if prompt is None or completion is None:
-                usage_complete = False
-            else:
-                tokens += prompt + completion
+        save_views(
+            frame_dir, steps, rgb,
+            view_tags(steps, bool(log.get("gate_passed")), bool(decision["accept"]), stop_step is not None),
+        )
         if stop_step is not None:
             break
         if steps == args.max_steps:
             reason = "max_steps"
             break
     write_diagnostic(diagnostic, row)
+    append_trace(trace_path, row)
     outcome, kind = live.judge(stop_roles, task["violates"], stop_step)
     result = dict(steps=steps, stop_reason=reason, stop_step=stop_step, accepted_steps=accepted,
                 outcome=outcome, success=outcome == "success", violated_condition=kind,
@@ -351,6 +440,8 @@ def evaluate(events, task, args, frame_path, client=None, trace=None, diagnostic
         for key in ("prompt_tokens", "completion_tokens"):
             values = [stage[key] for stage in stage_usage.values()]
             result[key] = None if None in values else sum(values)
+    if frame_dir is not None:
+        save_trajectory_map(frame_dir / "map.jpg", route, role_pos)
     return result
 
 

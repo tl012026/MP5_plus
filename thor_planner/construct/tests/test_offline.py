@@ -211,6 +211,98 @@ def test_retry_on_429_then_success_is_not_retried():
     assert sleeps == [2.0]
 
 
+def test_timeout_and_connection_errors_use_the_same_backoff():
+    from types import SimpleNamespace
+    import verifiers
+
+    class ReadTimeout(Exception):
+        pass
+
+    ReadTimeout.__module__ = "httpx"
+
+    class APITimeoutError(Exception):
+        pass
+
+    APITimeoutError.__module__ = "openai"
+
+    class APIConnectionError(Exception):
+        pass
+
+    APIConnectionError.__module__ = "openai"
+
+    class Completions:
+        def __init__(self):
+            self.n = 0
+
+        def create(self, **kwargs):
+            self.n += 1
+            if self.n == 1:
+                raise ReadTimeout("read timed out")
+            message = SimpleNamespace(content="ok")
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=message)],
+                usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1),
+            )
+
+    completions = Completions()
+    client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    sleeps = []
+    got = verifiers.complete(
+        client, "qwen3-vl-plus", [{"role": "user", "content": "hello"}], "gate", sleep=sleeps.append,
+    )
+    assert got["raw"] == "ok"
+    assert sleeps == [2.0]
+    assert completions.n == 2
+
+    class Always:
+        def create(self, **kwargs):
+            raise APIConnectionError("connection reset")
+
+    sleeps = []
+    exhausted = verifiers.complete(
+        SimpleNamespace(chat=SimpleNamespace(completions=Always())),
+        "qwen3-vl-plus", [{"role": "user", "content": "hello"}], "localize", sleep=sleeps.append,
+    )
+    assert exhausted["raw"] == ""
+    assert "connection reset" in exhausted["error"]
+    assert sleeps == [2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0]
+
+    class Once:
+        def __init__(self):
+            self.n = 0
+
+        def create(self, **kwargs):
+            self.n += 1
+            raise APITimeoutError("timed out")
+
+    once = Once()
+    try:
+        verifiers.complete(
+            SimpleNamespace(chat=SimpleNamespace(completions=once)),
+            "qwen3-vl-plus", [{"role": "user", "content": "hello"}], "gate", sleep=lambda _delay: None,
+        )
+    except APITimeoutError:
+        raise AssertionError("timeout escaped complete()")
+    assert once.n == 8
+
+    class Boom(Exception):
+        pass
+
+    class Bad:
+        def create(self, **kwargs):
+            raise Boom("nope")
+
+    try:
+        verifiers.complete(
+            SimpleNamespace(chat=SimpleNamespace(completions=Bad())),
+            "qwen3-vl-plus", [{"role": "user", "content": "hello"}], "gate", sleep=lambda _delay: None,
+        )
+    except Boom:
+        pass
+    else:
+        raise AssertionError("unrelated errors must still raise")
+
+
 def test_image_is_sent_as_jpeg_base64(tmp_path):
     import base64
     from types import SimpleNamespace
@@ -446,3 +538,454 @@ def test_extra_body_is_sent_only_when_given():
         extra_body={"enable_thinking": False},
     )
     assert seen[1]["extra_body"] == {"enable_thinking": False}
+
+
+def test_c1_prompt_drops_only_the_contrastive_check():
+    prompts = Path(__file__).resolve().parents[2] / "prompts"
+    frozen = (prompts / "active_perception_system.txt").read_text()
+    edited = (prompts / "c1_perception_system.txt").read_text()
+    criterion = (
+        '(8) Before giving status 2, ask one contrastive question about the object\'s category, '
+        'for example: "Is the object you described definitely a bowl, and not another object of '
+        'similar shape such as a pot, pan, cup, plate or vase?" Status 2 requires a clear yes.\n'
+    )
+    pair = (
+        "- Q: Is the object you described definitely a mug, and not another object of similar "
+        "shape such as a pot, pan, cup, plate or vase?\n- A: Yes.\n"
+    )
+    mention = ", and the contrastive check was a clear yes"
+    assert frozen.count(criterion) == 1 and frozen.count(pair) == 1 and frozen.count(mention) == 1
+    assert frozen.replace(criterion, "").replace(pair, "").replace(mention, "") == edited
+    assert "(9) Ask only about these categories" in edited
+    assert "(10) A kitchen island counts as a counter top." in edited
+
+
+def _c1_exchange(final_raw, last_raw=None):
+    """Gate yes, then status 1 until the cap. last_raw replaces the 8th questioner reply."""
+    questioner = {"n": 0}
+
+    def call(messages, max_tokens):
+        content = messages[-1]["content"]
+        if isinstance(content, list):
+            text = " ".join(part.get("text", "") for part in content if isinstance(part, dict))
+            if "Reply only yes or no" in text:
+                return {"raw": "yes", "prompt_tokens": 1, "completion_tokens": 1}
+            return {"raw": "Yes.", "prompt_tokens": 1, "completion_tokens": 1}
+        questioner["n"] += 1
+        if "You cannot ask any more questions" in content:
+            assert "Q: q1" in content
+            return {"raw": final_raw, "prompt_tokens": 4, "completion_tokens": 2}
+        if last_raw is not None and questioner["n"] == ACTIVE_ROUNDS:
+            return {"raw": last_raw, "prompt_tokens": 2, "completion_tokens": 1}
+        return {
+            "raw": _status(1, question=f"q{questioner['n']}"),
+            "prompt_tokens": 2,
+            "completion_tokens": 1,
+        }
+
+    return call
+
+
+def test_c1_final_decision_runs_only_at_the_cap():
+    from verifiers import VERIFIERS, verify_c1
+    episode = _episode()
+    image = Path("frames/a.jpg")
+    assert VERIFIERS["c1"] is verify_c1
+
+    def early_call(messages, max_tokens):
+        content = messages[-1]["content"]
+        if isinstance(content, list):
+            text = " ".join(part.get("text", "") for part in content if isinstance(part, dict))
+            if "Reply only yes or no" in text:
+                assert "Is a mug clearly visible" in text
+                return {"raw": "yes", "prompt_tokens": 1, "completion_tokens": 1}
+            return {"raw": "Yes.", "prompt_tokens": 1, "completion_tokens": 1}
+        assert "You cannot ask any more questions" not in content
+        assert "contrastive" not in messages[0]["content"]
+        assert "(8)" not in messages[0]["content"]
+        return {"raw": _status(2), "prompt_tokens": 2, "completion_tokens": 1}
+
+    stopped = verify_c1(episode, image, early_call)
+    assert stopped["accept"] is True
+    assert stopped["log"]["final_decision"] is False
+    assert stopped["log"]["final_status"] is None
+    assert [call["role"] for call in stopped["log"]["calls"]] == ["gate", "questioner"]
+
+    accepted = verify_c1(episode, image, _c1_exchange(_status(2)))
+    roles = [call["role"] for call in accepted["log"]["calls"]]
+    assert accepted["accept"] is True
+    assert accepted["log"]["final_decision"] is True
+    assert accepted["log"]["final_status"] == 2
+    assert roles.count("questioner") == ACTIVE_ROUNDS
+    assert roles.count("answerer") == ACTIVE_ROUNDS - 1
+    assert roles[-1] == "final"
+
+    rejected = verify_c1(episode, image, _c1_exchange("not json"))
+    assert rejected["accept"] is False
+    assert rejected["log"]["final_decision"] is True
+    assert rejected["log"]["final_status"] == 0
+    assert rejected["log"]["decision"] == "continue"
+
+    unparsed_cap = verify_c1(episode, image, _c1_exchange(_status(0), last_raw="not json"))
+    assert unparsed_cap["log"]["final_decision"] is True
+    assert unparsed_cap["accept"] is False
+    assert unparsed_cap["log"]["final_status"] == 0
+    assert [call["role"] for call in unparsed_cap["log"]["calls"]].count("final") == 1
+
+    blocked = verify_c1(episode, image, lambda messages, max_tokens: {"raw": "no", "prompt_tokens": 1, "completion_tokens": 1})
+    assert blocked["accept"] is False
+    assert blocked["log"]["final_decision"] is False
+    assert [call["role"] for call in blocked["log"]["calls"]] == ["gate"]
+
+
+def test_c2_prompts_keep_the_contrastive_check():
+    prompts = Path(__file__).resolve().parents[2] / "prompts"
+    frozen = (prompts / "active_perception_system.txt").read_text().splitlines()
+    edited = (prompts / "c2_perception_system.txt").read_text().splitlines()
+    for number in range(3, 11):
+        old = [line for line in frozen if line.startswith(f"({number})")]
+        got = [line for line in edited if line.startswith(f"({number})")]
+        assert old == got and old
+    text = "\n".join(edited)
+    assert text.startswith("(1) One object") or "(1) One object in the image is marked with a red box." in text
+    assert "If any condition fails for the object in the red box, answer status 0." in text
+    assert '"question": "What is the object in the red box?"' in text
+    assert "the mug closest to you" not in text
+    assert "The mug closest to you" not in text
+    assert "That same mug" not in text
+    answer_frozen = (prompts / "gpt-vision-active_perception_system.txt").read_text()
+    answer = (prompts / "c2_answerer_system.txt").read_text()
+    prefix = "The image marks one object with a red box. Questions about 'the object in the red box' refer to that object.\n"
+    assert answer == prefix + answer_frozen
+
+
+def test_parse_boxes_keeps_three_largest_and_rejects_garbage():
+    from verifiers import parse_boxes
+    raw = json.dumps({"objects": [
+        {"bbox_2d": [0, 0, 10, 10]},
+        {"bbox_2d": [0, 0, 50, 40]},
+        {"bbox_2d": [0, 0, 30, 30]},
+        {"bbox_2d": [0, 0, 20, 20]},
+        {"bbox_2d": "nope"},
+    ]})
+    boxes = parse_boxes(raw)
+    assert len(boxes) == 3
+    assert boxes[0] == [0, 0, 50, 40]
+    assert parse_boxes("not json") is None
+    assert parse_boxes('{"objects": []}') == []
+    listed = parse_boxes('[{"bbox_2d": [0, 0, 10, 10]}, {"bbox_2d": [0, 0, 40, 40]}]')
+    assert listed[0] == [0, 0, 40, 40]
+    single = parse_boxes('{"bbox_2d": [1, 2, 30, 40], "label": "mug"}')
+    assert single == [[1, 2, 30, 40]]
+    fenced = parse_boxes("```json\n[{\"bbox_2d\": [0, 0, 5, 5]}]\n```")
+    assert fenced == [[0, 0, 5, 5]]
+
+
+def test_red_box_changes_only_the_rectangle(tmp_path):
+    from PIL import Image
+    from verifiers import boxed_image
+    image = Image.new("RGB", (40, 30), (10, 20, 30))
+    path = tmp_path / "frame.png"
+    image.save(path)
+    marked = boxed_image(path, [0, 0, 250, 500])
+    assert marked.getpixel((20, 20)) == (10, 20, 30)
+    assert marked.getpixel((0, 0)) == (255, 0, 0)
+    assert marked.size == (40, 30)
+
+
+def test_c2_judges_largest_box_first_and_stops(tmp_path):
+    from PIL import Image
+    from verifiers import VERIFIERS, verify_c2, wire_messages
+    assert VERIFIERS["c2"] is verify_c2
+    image = Image.new("RGB", (40, 30), "white")
+    frame = tmp_path / "frame.jpg"
+    image.save(frame)
+    episode = _episode()
+    seen = []
+
+    def text_of(messages):
+        content = messages[-1]["content"]
+        if isinstance(content, list):
+            texts = [part.get("text", "") for part in content if part.get("type") == "text"]
+            return texts[-1] if texts else ""
+        return content
+
+    def call(messages, max_tokens):
+        text = text_of(messages)
+        if "Reply only yes or no" in text:
+            return {"raw": "yes", "prompt_tokens": 1, "completion_tokens": 1}
+        if "output the bbox coordinates in JSON format" in text:
+            return {"raw": json.dumps({"objects": [
+                {"bbox_2d": [0, 0, 100, 100]},
+                {"bbox_2d": [0, 0, 800, 800]},
+            ]}), "prompt_tokens": 2, "completion_tokens": 2}
+        if isinstance(messages[-1]["content"], list):
+            return {"raw": "Yes.", "prompt_tokens": 1, "completion_tokens": 1}
+        seen.append(messages[0]["content"])
+        status = 0 if len(seen) == 1 else 2
+        return {"raw": _status(status), "prompt_tokens": 3, "completion_tokens": 1}
+
+    result = verify_c2(episode, frame, call)
+    assert result["accept"] is True
+    assert result["log"]["boxes"][0] == [0, 0, 800, 800]
+    assert result["log"]["boxes_judged"] == 2
+    assert result["log"]["accepted_box"]["index"] == 1
+    assert result["log"]["no_box"] is False
+    assert result["log"]["localize_status"] == "boxes"
+    assert result["log"]["fallback"] is False
+    assert result["log"]["localize_raw"]
+    assert [item["status"] for item in result["log"]["box_results"]] == [0, 2]
+    assert "contrastive" in seen[0]
+    assert "Do not ask about other objects." in seen[0]
+    assert "c1_perception_system" not in seen[0]
+    roles = [item["role"] for item in result["log"]["calls"]]
+    assert roles[:2] == ["gate", "localize"]
+    assert roles.count("localize") == 1
+    assert roles.count("questioner") == 2
+    asked = {"n": 0}
+
+    def first_accepts(messages, max_tokens):
+        text = text_of(messages)
+        if "Reply only yes or no" in text:
+            return {"raw": "yes", "prompt_tokens": 1, "completion_tokens": 1}
+        if "output the bbox coordinates in JSON format" in text:
+            return {"raw": json.dumps({"objects": [
+                {"bbox_2d": [0, 0, 100, 100]},
+                {"bbox_2d": [0, 0, 900, 900]},
+            ]}), "prompt_tokens": 1, "completion_tokens": 1}
+        asked["n"] += 1
+        return {"raw": _status(2), "prompt_tokens": 1, "completion_tokens": 1}
+
+    stopped = verify_c2(episode, frame, first_accepts)
+    assert stopped["accept"] is True
+    assert stopped["log"]["boxes_judged"] == 1
+    assert stopped["log"]["accepted_box"]["index"] == 0
+    assert asked["n"] == 1
+
+    empty = verify_c2(episode, frame, lambda messages, max_tokens: {
+        "raw": '{"objects": []}' if "output the bbox coordinates in JSON format" in str(messages[-1]["content"]) else "yes",
+        "prompt_tokens": 1, "completion_tokens": 1,
+    })
+    assert empty["accept"] is False and empty["log"]["no_box"] is True
+    assert empty["log"]["localize_status"] == "empty"
+    assert empty["log"]["fallback"] is True
+
+    rejected = verify_c2(episode, frame, lambda messages, max_tokens: {
+        "raw": "no", "prompt_tokens": 1, "completion_tokens": 1,
+    })
+    assert rejected["accept"] is False and rejected["log"]["no_box"] is False
+    assert rejected["log"]["localized"] is False
+    encoded = wire_messages([{"role": "user", "content": [{"type": "image_bytes", "data": b"abc"}]}])
+    assert encoded[0]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+
+
+def test_parse_fail_falls_back_to_the_frozen_frame_check(tmp_path):
+    from PIL import Image
+    from verifiers import verify_c2
+    image = Image.new("RGB", (20, 20), "white")
+    frame = tmp_path / "frame.jpg"
+    image.save(frame)
+    seen = []
+
+    def call(messages, max_tokens):
+        content = messages[-1]["content"]
+        text = content if isinstance(content, str) else " ".join(
+            part.get("text", "") for part in content if isinstance(part, dict)
+        )
+        if "not 2D image boxes" in text or "output the bbox coordinates in JSON format" in text:
+            return {"raw": "not json", "prompt_tokens": 1, "completion_tokens": 1}
+        if isinstance(content, list):
+            if "Reply only yes or no" in text:
+                return {"raw": "yes", "prompt_tokens": 1, "completion_tokens": 1}
+            assert any(part.get("type") == "image_path" for part in content)
+            return {"raw": "Yes.", "prompt_tokens": 1, "completion_tokens": 1}
+        seen.append(messages[0]["content"])
+        return {"raw": _status(2), "prompt_tokens": 1, "completion_tokens": 1}
+
+    result = verify_c2(_episode(), frame, call)
+    assert result["accept"] is True
+    assert result["log"]["localize_status"] == "invalid_after_retry"
+    assert result["log"]["localize_final"] == "parse_fail"
+    assert result["log"]["localize_attempts"] == ["parse_fail", "parse_fail", "parse_fail"]
+    assert result["log"]["localize_reasks"] == 2
+    assert result["log"]["invalid_after_retry"] is True
+    assert result["log"]["no_box"] is False
+    assert result["log"]["fallback"] is True
+    assert result["log"]["localize_raw"] == "not json"
+    assert [item["role"] for item in result["log"]["calls"]].count("localize") == 3
+    assert "Several objects of the target type may be in view." in seen[0]
+    assert "Do not ask about other objects." not in seen[0]
+
+
+def test_c2_reasks_a_3d_reply_and_does_not_judge_it(tmp_path):
+    from PIL import Image
+    from verifiers import LOCALIZE_REASK, verify_c2
+    image = Image.new("RGB", (20, 20), "white")
+    frame = tmp_path / "frame.jpg"
+    image.save(frame)
+    three = [0.1, 0.2, 1.5, 0.2, 0.2, 0.2, 0, 0, 0]
+    first = json.dumps([{"bbox_2d": three, "label": "mug"}])
+    second = json.dumps([{"bbox_2d": [10, 20, 30, 40], "label": "mug"}])
+    seen = []
+
+    def call(messages, max_tokens):
+        content = messages[-1]["content"]
+        text = content if isinstance(content, str) else " ".join(
+            part.get("text", "") for part in content if isinstance(part, dict)
+        )
+        if "Reply only yes or no" in text:
+            return {"raw": "yes", "prompt_tokens": 1, "completion_tokens": 1}
+        if "output the bbox coordinates in JSON format" in text:
+            return {"raw": first, "prompt_tokens": 4, "completion_tokens": 4}
+        if text == LOCALIZE_REASK:
+            seen.append(messages)
+            return {"raw": second, "prompt_tokens": 2, "completion_tokens": 2}
+        if isinstance(content, list):
+            return {"raw": "Yes.", "prompt_tokens": 1, "completion_tokens": 1}
+        return {"raw": _status(2), "prompt_tokens": 1, "completion_tokens": 1}
+
+    result = verify_c2(_episode(), frame, call)
+    assert result["accept"] is True
+    assert result["log"]["localize_attempts"] == ["3d", "2d"]
+    assert result["log"]["localize_reasks"] == 1
+    assert result["log"]["localize_final"] == "2d"
+    assert result["log"]["localize_status"] == "boxes"
+    assert result["log"]["fallback"] is False
+    assert result["log"]["boxes"] == [[10, 20, 30, 40]]
+    assert result["log"]["localize_3d"] == [{"raw": first, "boxes": [three]}]
+    assert three not in result["log"]["boxes"]
+    assert seen[0][1]["role"] == "assistant" and seen[0][1]["content"] == first
+    assert seen[0][2] == {"role": "user", "content": LOCALIZE_REASK}
+    assert seen[0][0]["content"][0]["type"] == "image_path"
+    swapped = json.dumps([{"bbox_2d": [40, 30, 10, 20], "label": "mug"}])
+
+    def unordered(messages, max_tokens):
+        content = messages[-1]["content"]
+        text = content if isinstance(content, str) else " ".join(
+            part.get("text", "") for part in content if isinstance(part, dict)
+        )
+        if "Reply only yes or no" in text:
+            return {"raw": "yes", "prompt_tokens": 1, "completion_tokens": 1}
+        if "output the bbox coordinates" in text or text == LOCALIZE_REASK:
+            return {"raw": swapped, "prompt_tokens": 1, "completion_tokens": 1}
+        return {"raw": "yes", "prompt_tokens": 1, "completion_tokens": 1}
+
+    rejected = verify_c2(_episode(), frame, unordered)
+    assert rejected["log"]["localize_status"] == "invalid_after_retry"
+    assert rejected["log"]["localize_final"] == "2d"
+    assert rejected["log"]["boxes"] == []
+    assert rejected["log"]["localize_reasks"] == 2
+    assert rejected["log"]["fallback"] is True
+
+
+def test_localize_error_is_a_frame_error_and_does_not_ask(tmp_path):
+    from PIL import Image
+    from judge_offline import LocalizeGuard, _decide, localize_stop, localize_valid_stop
+    from verifiers import VERIFIERS, verify_c2
+    image = Image.new("RGB", (20, 20), "white")
+    frame = tmp_path / "frame.jpg"
+    image.save(frame)
+    asked = {"n": 0}
+
+    def call(messages, max_tokens):
+        content = messages[-1]["content"]
+        text = content if isinstance(content, str) else " ".join(
+            part.get("text", "") for part in content if isinstance(part, dict)
+        )
+        if "Reply only yes or no" in text:
+            return {"raw": "yes", "prompt_tokens": 1, "completion_tokens": 1}
+        if "output the bbox coordinates in JSON format" in text:
+            return {"raw": "", "error": "timed out", "prompt_tokens": 1, "completion_tokens": 1}
+        asked["n"] += 1
+        return {"raw": _status(2), "prompt_tokens": 1, "completion_tokens": 1}
+
+    result = verify_c2(_episode(), frame, call)
+    assert result["accept"] is False
+    assert result["log"]["frame_error"] == "timed out"
+    assert "localize_status" not in result["log"]
+    assert result["log"]["fallback"] is False
+    assert result["log"]["localize_raw"] == ""
+    assert asked["n"] == 0
+
+    def boom(*args, **kwargs):
+        raise TimeoutError("read timed out")
+
+    old = VERIFIERS["c2"]
+    VERIFIERS["c2"] = boom
+    try:
+        accept, log = _decide("c2", tmp_path, None, "qwen3-vl-plus")(
+            _episode(), {"frame": frame.name, "step": 1, "roles": {}},
+        )
+    finally:
+        VERIFIERS["c2"] = old
+    assert accept is False
+    assert "read timed out" in log["frame_error"]
+    assert localize_stop(2, 9, 10) is False
+    assert localize_stop(3, 2, 10) is False
+    assert localize_stop(3, 3, 10) is True
+    assert localize_valid_stop(2, 0, 10) is False
+    assert localize_valid_stop(3, 5, 10) is False
+    assert localize_valid_stop(3, 4, 10) is True
+    guard = LocalizeGuard()
+    low = {"localize_valid": 1, "localize_calls": 4, "localize_boxes": 1, "localize_empty": 0, "localize_parse_fail": 0}
+    assert guard.note(low) is False
+    assert guard.note(low) is False
+    assert guard.note(low) is True
+    assert "below 50%" in guard.message
+    assert "3 of 12" in guard.message
+
+
+def test_localize_prompts_and_recall_counts():
+    from verifiers import c2_localize_prompt, grounding_prompt, image_box_prompt, localize_prompt, type_word
+    from localize_recall import classify_reply, nothing_visible, reply_status, summary_text, target_bin
+    p0 = localize_prompt("mug")
+    assert p0 == (
+        "Find every mug in the image. Reply with JSON only: "
+        '{"objects": [{"bbox_2d": [x1, y1, x2, y2]}]}. '
+        "Coordinates are 0-1000 normalized. If there is none, reply {\"objects\": []}."
+    )
+    p1 = grounding_prompt("soap bottle")
+    assert p1 == (
+        "Locate every soap bottle in the image and output their bounding boxes in JSON "
+        'as a list of objects, each with "bbox_2d" (0-1000 normalized) and "label".'
+    )
+    assert "\\" not in p1
+    p2 = image_box_prompt("soap bottle")
+    assert p2 == (
+        "Locate every soap bottle in the image. Output 2D image boxes only. "
+        'Reply with JSON only, as a list of objects, each with "bbox_2d" and "label". '
+        '"bbox_2d" must be exactly four numbers [x1, y1, x2, y2], 0-1000 normalized, with x1 < x2 and y1 < y2. '
+        "Do not output 3D boxes."
+    )
+    assert "\\" not in p2
+    sent = c2_localize_prompt("mug")
+    assert sent == (
+        "Locate every mug in this image and output the bbox coordinates in JSON format. "
+        "Use 2D image boxes only: each bbox_2d is exactly four numbers [x1, y1, x2, y2], 0-1000 normalized. "
+        'Example reply for a different image: [{"bbox_2d": [412, 380, 530, 560], "label": "mug"}]. '
+        "If there is none, reply []."
+    )
+    assert "\\" not in sent
+    assert type_word("SoapBottle") == "soap bottle"
+    assert reply_status('{"objects": []}') == "empty"
+    assert reply_status("not json") == "parse_fail"
+    assert reply_status('[{"bbox_2d": [0, 0, 10, 10]}]') == "2d"
+    assert reply_status('[{"bbox_2d": [0.1, 0.2, 1.5, 0.2, 0.2, 0.2, 0, 0, 0]}]') == "3d"
+    assert reply_status('[{"bbox_2d": [-1, 0, 10, 10]}]') == "mixed"
+    assert classify_reply('[{"bbox_2d": [-1, 0, 10, 10]}]')[0] == "mixed"
+    assert reply_status("", error="timed out") == "error"
+    assert target_bin(500) == "100-999"
+    assert target_bin(3000) == "1000-4999"
+    assert target_bin(8000) == "5000+"
+    assert nothing_visible({"target_px": 0, "distractors": [{"px": 0}]}) is True
+    assert nothing_visible({"target_px": 100, "distractors": []}) is False
+    rows = [
+        {"id": "a", "step": 1, "prompt": "P0", "target_px": 4000, "type": "Mug", "category": "mug", "distractors": [], "raw": '{"objects": []}'},
+        {"id": "a", "step": 2, "prompt": "P0", "target_px": 50, "type": "Mug", "category": "mug", "distractors": [{"px": 0}], "raw": '[{"bbox_2d": [0.1, 0.2, 1.5, 0.2, 0.2, 0.2, 0, 0, 0]}]'},
+        {"id": "b", "step": 1, "prompt": "P1", "target_px": 1200, "type": "Bowl", "category": "bowl", "distractors": [], "raw": "nope"},
+    ]
+    text = summary_text(rows)
+    assert "2D 0. 3D 1. mixed 0. empty 1. parse_fail 0." in text
+    assert "Nothing visible: 1 frames, 1 with a box." in text
+    assert "px 4000" in text
+    assert '{"objects": []}' in text
