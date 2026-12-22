@@ -2,6 +2,7 @@
 
 Every command below ran from `/scratch/jl16678/mp5_runs/creative16`, on branch `feat/mp5-creative16-hookup`. The commands are copied from the session transcripts.
 - [`run.sh`](run.sh) starts one Singularity worker per shard, and each worker runs `eval/run_creative16.py --skip-done`.
+- [`mp5_env.sh`](mp5_env.sh) is the environment file `run.sh` sources inside the container, a copy of `/scratch/jl16678/mp5_env.sh`. The API key stays outside the repo, in `~/.mp5_openai.env`.
 - [`chain_llm.sh`](chain_llm.sh) and [`supervise_ablation.sh`](supervise_ablation.sh) are the helper scripts exactly as they ran.
 - The first two runs ran as background processes inside an interactive code-server Slurm job.
 
