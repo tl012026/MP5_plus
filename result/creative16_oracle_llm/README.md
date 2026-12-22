@@ -79,4 +79,3 @@ Once the run finishes, results are split by stop step (0 = start frame, 1–4 = 
 - `creative16_report.md`, `creative16_episodes.csv`, `creative16_summary.json`: the tables, including the per-level bootstrap and the start-up turn table. Regenerate them with `python eval/creative16_report.py result/creative16_oracle_llm/episodes --out result/creative16_oracle_llm`.
 - Launch scripts and the exact commands of every run: [`slurm/creative16/LAUNCH.md`](../../slurm/creative16/LAUNCH.md), with `run.sh` and the look-around job [`slurm/creative16_gt_ablation.sbatch`](../../slurm/creative16_gt_ablation.sbatch).
 - Raw logs: frames, MP5 event logs and Minecraft logs (282 MB) are on the HPC at `/scratch/jl16678/mp5_runs/creative16/oracle_llm/`.
-- How the work was done, where the agent failed, and how the results were verified: [`AGENT_LOG.md`](AGENT_LOG.md).
