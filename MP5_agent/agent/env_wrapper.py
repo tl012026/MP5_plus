@@ -11,6 +11,15 @@ class EpisodeTimeout(Exception):
         self.steps = steps
 
 
+class EpisodeStop(Exception):
+    """A step hook ended the episode (e.g. the gt stop rule found every task condition)."""
+
+    def __init__(self, steps, reason=""):
+        super().__init__(f"episode stopped at step {steps}: {reason}")
+        self.steps = steps
+        self.reason = reason
+
+
 class EpisodeDeath(Exception):
     def __init__(self, steps, life):
         super().__init__(f"agent died at step {steps} (life={life})")
@@ -59,22 +68,28 @@ def is_dead(obs):
 
 
 class EnvWrapper:
-    def __init__(self, env, max_steps, logger=None):
+    def __init__(self, env, max_steps, logger=None, step_hook=None):
         self._env = env
         self.max_steps = int(max_steps)
         self.steps = 0
         self.logger = logger
         self.last_obs = None
+        # step_hook(obs, steps) runs after every step; it may raise EpisodeStop.
+        self.step_hook = step_hook
 
     def step(self, action):
         result = self._env.step(action)
         self.steps += 1
         obs = result[0] if isinstance(result, (tuple, list)) else result
         self.last_obs = obs
+        from runtime import runtime
+        runtime.env_steps = self.steps
         if self.steps > self.max_steps:
             raise EpisodeTimeout(self.steps)
         if is_dead(obs):
             raise EpisodeDeath(self.steps, read_life(obs))
+        if self.step_hook is not None:
+            self.step_hook(obs, self.steps)
         return result
 
     def reset(self, *args, **kwargs):

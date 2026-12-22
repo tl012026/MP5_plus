@@ -1347,8 +1347,9 @@ def explore_above_ground(env,object,underground,memory,percipient,task_informati
             #     print("Found object {object}!!!yay")
             #     return True
             print(find_time)
-            if find_time>=0:
-                from runtime import runtime
+            from runtime import runtime
+            # find_mode "gt" / "never": no Percipient and no LLM call on this frame.
+            if find_time>=0 and runtime.find_mode == "llm":
                 file_path = save_rgb_as_image(env,f"{find_time}")
                 if runtime.images_dir is not None:
                     file_path = runtime.perception_image_path(find_time)

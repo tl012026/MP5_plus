@@ -9,6 +9,11 @@ The project has three parts:
 3. **Indoor navigation (Cautious Approach, internally H2).** Coverage-based exploration (Frontier Gain), a visual gate, multi-turn verification, Target Memory, a short local approach and one recovery. On 300 AI2-THOR tasks it succeeds in **190 (63.3%)**, against 45 (15.0%) for a single-pass visual judge with the same model and exploration.
 
 ## Branches
+## AI2-THOR navigation
+
+[Cautious Approach (H2)](thor_planner/CAUTIOUS_APPROACH.md) uses Frontier Gain and multi-turn visual verification. The [frozen 300-task evaluation](thor_planner/experiments/h2_300/README.md) records 190 successes (63.3%), with the [report](thor_planner/experiments/h2_300/MP5_H2_report.pdf), initial states, per-task outcomes and offline checks.
+
+## Baseline
 
 Each part of the project was developed on its own branch. `master` is the integration branch.
 

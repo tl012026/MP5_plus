@@ -1,0 +1,100 @@
+﻿batch,case,seed,room,level,scene,instruction,order,coverage_change,base_first,base_pair,base_distinct,base_valid,base_n,base_places,base_failed,grid_first,grid_pair,grid_distinct,grid_valid,grid_n,grid_places,grid_failed,gain_first,gain_pair,gain_distinct,gain_valid,gain_n,gain_places,gain_failed
+1,0,1600000,bathroom,1,FloorPlan411,Find the toilet paper. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,31,43,43,5,228,18,7,48,49,49,9,127,42,0,25,26,26,17,238,58,0
+1,1,1601000,bathroom,1,FloorPlan418,Find the cloth. It must be within about 1.5 meters of you.,grid/gain/base,均覆盖,17,18,18,35,178,28,6,25,26,26,19,116,36,0,14,15,15,45,255,50,0
+1,2,1602003,bathroom,1,FloorPlan409,Find the spray bottle. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,32,33,33,13,97,20,1,22,23,23,10,57,16,0,26,27,27,33,162,35,0
+2,3,1603001,bathroom,1,FloorPlan403,Find the dish sponge. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,31,32,32,6,119,18,2,55,56,56,8,122,37,0,16,17,17,21,244,59,0
+2,4,1604000,bathroom,1,FloorPlan409,Find the toilet paper. It must be within about 1.5 meters of you.,grid/gain/base,均覆盖,32,33,33,10,102,20,0,39,40,40,12,71,21,0,17,18,18,23,154,43,0
+2,5,1605000,bathroom,1,FloorPlan405,Find the soap bottle. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,33,34,34,14,83,14,2,25,26,26,5,45,12,0,21,22,22,15,110,22,0
+3,6,1606001,bathroom,1,FloorPlan416,Find the toilet paper. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,42,43,43,4,228,36,7,30,31,31,2,142,47,0,36,37,37,7,247,64,0
+3,7,1607000,bathroom,1,FloorPlan402,Find the toilet paper. It must be within about 1.5 meters of you.,grid/gain/base,均覆盖,18,19,19,24,171,30,0,12,13,13,19,124,36,0,14,15,15,48,300,51,0
+3,8,1608000,bathroom,1,FloorPlan426,Find the spray bottle. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,17,18,18,71,300,8,19,28,29,29,11,89,24,0,14,15,15,19,212,42,0
+1,9,1609000,bathroom,2,FloorPlan409,Find the spray bottle that is next to the soap bottle. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,49,50,50,12,97,21,0,37,38,38,13,85,25,0,18,19,19,30,172,35,0
+1,10,1610006,bathroom,2,FloorPlan416,Find the toilet paper that is next to the soap bottle. It must be within about 1.5 meters of you.,grid/gain/base,均覆盖,43,44,44,10,272,23,12,53,61,61,14,128,36,0,20,21,21,20,262,69,0
+1,11,1611005,bathroom,2,FloorPlan420,Find the cloth that is dirty. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,17,18,18,66,296,5,19,28,29,29,2,47,12,0,14,33,33,7,94,21,0
+2,12,1612001,bathroom,2,FloorPlan411,Find the toilet paper that is on the toilet. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,66,67,67,49,300,18,15,70,71,71,12,121,38,0,16,25,25,17,207,48,0
+2,13,1613004,bathroom,2,FloorPlan424,Find the cloth that is on the toilet. It must be within about 1.5 meters of you.,grid/gain/base,均覆盖,27,28,28,3,85,17,0,38,39,39,8,75,22,0,55,56,56,12,151,32,0
+2,14,1614035,bathroom,2,FloorPlan418,Find the cloth that is clean. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,31,32,32,18,177,26,6,66,67,67,9,114,33,0,30,31,31,22,263,57,0
+3,15,1615001,bathroom,2,FloorPlan408,Find the spray bottle that is next to the toilet. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,17,18,18,21,116,22,2,12,13,13,11,77,20,0,30,31,31,13,144,30,0
+3,16,1616011,bathroom,2,FloorPlan422,Find the cloth that is clean. It must be within about 1.5 meters of you.,grid/gain/base,均覆盖,17,18,18,12,108,16,3,28,29,29,18,94,28,0,14,19,19,36,201,41,0
+3,17,1617003,bathroom,2,FloorPlan429,Find the cloth that is dirty. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,50,51,51,69,270,20,15,50,53,53,12,104,29,0,53,54,54,28,266,72,0
+1,18,1618000,bedroom,1,FloorPlan327,Find the bowl. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,27,28,28,10,228,30,3,67,68,68,3,152,46,0,89,98,98,11,300,60,0
+1,19,1619000,bedroom,1,FloorPlan327,Find the book. It must be within about 1.5 meters of you.,grid/gain/base,新版新增,,,,0,300,6,19,81,82,82,9,155,45,0,30,31,31,30,300,60,0
+1,20,1620002,bedroom,1,FloorPlan308,Find the laptop. It must be within about 1.5 meters of you.,gain/base/grid,新版新增,,,,0,300,4,20,27,28,28,13,159,45,0,67,68,68,26,300,74,0
+2,21,1621000,bedroom,1,FloorPlan322,Find the book. It must be within about 1.5 meters of you.,base/grid/gain,新版新增,,,,0,300,6,18,114,115,115,6,176,58,0,107,108,108,10,300,78,0
+2,22,1622000,bedroom,1,FloorPlan310,Find the box. It must be within about 1.5 meters of you.,grid/gain/base,新版新增,,,,0,300,5,15,65,66,66,12,111,33,0,20,28,28,19,263,55,0
+2,23,1623000,bedroom,1,FloorPlan313,Find the cell phone. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,48,49,49,14,159,25,2,53,54,54,19,120,30,0,32,33,33,23,193,38,0
+3,24,1624000,bedroom,1,FloorPlan326,Find the bowl. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,86,87,87,32,300,37,8,160,161,161,15,223,69,0,52,54,54,22,300,92,0
+3,25,1625002,bedroom,1,FloorPlan304,Find the laptop. It must be within about 1.5 meters of you.,grid/gain/base,均未覆盖,,,,0,300,3,19,,,,0,188,57,1,,,,0,300,87,0
+3,26,1626000,bedroom,1,FloorPlan321,Find the laptop. It must be within about 1.5 meters of you.,gain/base/grid,新版新增,,,,0,300,4,16,84,85,85,16,164,44,0,15,21,21,21,300,67,0
+1,27,1627004,bedroom,2,FloorPlan321,Find the laptop that is closed. It must be within about 1.5 meters of you.,base/grid/gain,新版新增,,,,0,300,15,14,196,197,197,4,205,57,0,133,134,134,6,300,66,0
+1,28,1628000,bedroom,2,FloorPlan329,Find the box that is on the bed. It must be within about 1.5 meters of you.,grid/gain/base,均覆盖,258,259,259,9,274,52,3,127,128,128,6,177,54,0,154,155,155,5,300,84,0
+1,29,1629001,bedroom,2,FloorPlan330,Find the bowl that is dirty. It must be within about 1.5 meters of you.,gain/base/grid,新版新增,,,,0,300,31,12,95,96,96,2,210,72,0,135,136,136,2,300,102,0
+2,30,1630003,bedroom,2,FloorPlan320,Find the cell phone that is turned on. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,82,93,93,13,145,23,5,61,62,62,5,103,30,0,54,55,55,13,235,55,0
+2,31,1631000,bedroom,2,FloorPlan321,Find the cell phone that is turned on. It must be within about 1.5 meters of you.,grid/gain/base,新版新增,,,,0,300,22,13,165,172,172,7,184,60,0,139,140,140,4,300,78,0
+2,32,1632005,bedroom,2,FloorPlan320,Find the laptop that is closed. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,49,53,53,81,292,13,0,52,53,53,10,114,35,0,31,32,32,22,220,56,0
+3,33,1633002,bedroom,2,FloorPlan329,Find the box that is next to the desk lamp. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,99,100,100,19,198,42,1,144,145,145,8,200,58,0,52,53,53,22,300,83,0
+3,34,1634004,bedroom,2,FloorPlan321,Find the cell phone that is turned off. It must be within about 1.5 meters of you.,grid/gain/base,均覆盖,33,34,34,92,300,9,0,45,46,46,13,152,43,0,31,32,32,33,300,77,0
+3,35,1635001,bedroom,2,FloorPlan309,Find the laptop that is turned off. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,47,48,48,12,300,66,1,119,120,120,16,300,92,0,163,164,164,7,300,115,0
+1,36,1636004,bedroom,3,FloorPlan320,Find the cell phone that is turned off and is on the bed. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,33,34,34,21,147,30,1,25,26,26,8,105,30,0,21,22,22,32,248,52,0
+1,37,1637011,bedroom,3,FloorPlan323,Find the bowl that is clean and is empty. It must be within about 1.5 meters of you.,grid/gain/base,新版丢失,50,51,51,3,300,28,9,263,,,1,300,96,0,,,,0,300,107,0
+1,38,1638027,bedroom,3,FloorPlan322,Find the laptop that is closed and is next to the alarm clock. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,68,69,69,7,300,22,12,180,181,181,9,199,58,0,48,49,49,10,300,65,0
+2,39,1639010,bedroom,3,FloorPlan323,Find the mug that is clean and is filled with liquid. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,98,99,99,7,300,29,11,238,239,239,3,300,96,0,151,152,152,4,300,98,0
+2,40,1640009,bedroom,3,FloorPlan303,Find the mug that is clean and is filled with liquid. It must be within about 1.5 meters of you.,grid/gain/base,均覆盖,35,36,36,68,270,13,14,90,97,97,8,135,38,0,39,40,40,16,232,53,0
+2,41,1641022,bedroom,3,FloorPlan327,Find the bowl that is filled with liquid and is next to the alarm clock. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,31,35,35,5,300,18,15,79,83,83,5,153,44,0,17,18,18,9,300,68,0
+3,42,1642007,bedroom,3,FloorPlan309,Find the mug that is clean and is filled with liquid. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,50,51,51,15,300,37,11,160,161,161,13,300,93,0,102,103,103,4,300,108,0
+3,43,1643027,bedroom,3,FloorPlan322,Find the mug that is clean and is on the side table. It must be within about 1.5 meters of you.,grid/gain/base,新版新增,,,,0,300,13,15,128,129,129,3,180,55,0,48,49,49,9,300,84,0
+3,44,1644010,bedroom,3,FloorPlan309,Find the laptop that is closed and is on the bed. It must be within about 1.5 meters of you.,gain/base/grid,新版丢失,118,119,119,4,300,36,11,192,199,199,4,300,97,0,,,,0,300,106,0
+1,45,1645003,kitchen,1,FloorPlan18,Find the bowl. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,48,49,49,11,300,45,8,155,156,156,13,300,94,0,30,31,31,12,300,102,0
+1,46,1646000,kitchen,1,FloorPlan25,Find the bowl. It must be within about 1.5 meters of you.,grid/gain/base,均覆盖,17,18,18,30,131,8,6,39,40,40,12,64,18,0,18,19,19,21,114,23,0
+1,47,1647003,kitchen,1,FloorPlan15,Find the cup. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,18,29,29,14,300,12,16,20,31,31,19,177,58,1,28,29,29,29,300,73,1
+2,48,1648001,kitchen,1,FloorPlan15,Find the bowl. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,43,44,44,69,300,15,17,116,117,117,5,155,46,0,48,49,49,15,300,74,1
+2,49,1649000,kitchen,1,FloorPlan25,Find the mug. It must be within about 1.5 meters of you.,grid/gain/base,均覆盖,33,34,34,30,164,13,6,49,50,50,2,70,22,0,24,25,25,7,90,17,0
+2,50,1650000,kitchen,1,FloorPlan10,Find the mug. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,98,99,99,11,300,65,3,40,41,41,14,297,98,0,132,133,133,12,300,104,0
+3,51,1651000,kitchen,1,FloorPlan16,Find the mug. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,35,36,36,4,300,66,1,150,151,151,4,300,102,0,30,31,31,4,300,103,0
+3,52,1652000,kitchen,1,FloorPlan15,Find the cup. It must be within about 1.5 meters of you.,grid/gain/base,均覆盖,50,51,51,8,163,35,1,36,37,37,7,135,40,0,32,33,33,11,300,75,1
+3,53,1653000,kitchen,1,FloorPlan1,Find the mug. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,81,82,82,5,232,48,0,126,,,1,193,60,0,58,59,59,2,300,93,0
+1,54,1654003,kitchen,2,FloorPlan7,Find the bowl that is filled with liquid. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,113,114,114,8,300,54,6,207,208,208,13,300,93,0,105,106,106,13,300,114,0
+1,55,1655000,kitchen,2,FloorPlan25,Find the cup that is next to the toaster. It must be within about 1.5 meters of you.,grid/gain/base,均覆盖,27,28,28,3,51,8,0,15,16,16,3,54,20,0,23,24,24,4,119,19,0
+1,56,1656000,kitchen,2,FloorPlan28,Find the mug that is next to the toaster. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,32,33,33,9,300,22,15,60,61,61,20,164,50,0,51,52,52,24,300,72,0
+2,57,1657002,kitchen,2,FloorPlan18,Find the cup that is clean. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,50,51,51,20,300,64,2,192,193,193,13,300,89,0,93,104,104,12,300,109,0
+2,58,1658000,kitchen,2,FloorPlan3,Find the cup that is next to the coffee machine. It must be within about 1.5 meters of you.,grid/gain/base,均覆盖,18,19,19,17,239,47,3,76,77,77,10,150,43,0,15,17,17,16,300,74,0
+2,59,1659008,kitchen,2,FloorPlan15,Find the mug that is next to the toaster. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,36,37,37,6,300,31,13,26,27,27,7,169,47,1,49,50,50,13,300,74,1
+3,60,1660000,kitchen,2,FloorPlan16,Find the cup that is next to the stove burner. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,81,82,82,17,300,55,6,204,205,205,10,300,92,0,91,92,92,6,300,99,0
+3,61,1661003,kitchen,2,FloorPlan18,Find the bowl that is dirty. It must be within about 1.5 meters of you.,grid/gain/base,均覆盖,66,67,67,14,300,62,3,233,234,234,7,300,89,0,123,124,124,4,300,103,0
+3,62,1662001,kitchen,2,FloorPlan19,Find the bowl that is next to the stove burner. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,31,43,43,5,273,18,12,48,49,49,16,122,36,0,41,42,42,17,234,60,0
+1,63,1663004,kitchen,3,FloorPlan24,Find the cup that is empty and is next to the toaster. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,52,53,53,13,196,27,5,81,82,82,4,116,33,0,44,45,45,12,213,48,0
+1,64,1664001,kitchen,3,FloorPlan24,Find the cup that is empty and is next to the toaster. It must be within about 1.5 meters of you.,grid/gain/base,均覆盖,33,34,34,5,191,21,7,50,51,51,4,106,35,0,46,47,47,12,248,60,0
+1,65,1665013,kitchen,3,FloorPlan24,Find the mug that is filled with liquid and is next to the toaster. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,66,69,69,10,263,28,10,51,52,52,3,119,34,0,46,55,55,11,235,56,0
+2,66,1666000,kitchen,3,FloorPlan7,Find the cup that is clean and is on the counter. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,50,51,51,12,300,65,3,231,232,232,5,300,96,0,65,66,66,2,300,113,0
+2,67,1667015,kitchen,3,FloorPlan18,Find the cup that is dirty and is next to the toaster. It must be within about 1.5 meters of you.,grid/gain/base,均覆盖,82,83,83,13,300,67,2,238,239,239,13,300,92,0,50,51,51,12,300,110,0
+2,68,1668001,kitchen,3,FloorPlan29,Find the bowl that is clean and is empty. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,49,50,50,68,300,21,15,20,21,21,25,126,36,0,32,33,33,44,300,59,0
+3,69,1669003,kitchen,3,FloorPlan24,Find the cup that is clean and is next to the coffee machine. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,17,18,18,18,175,28,4,27,28,28,20,148,46,0,14,15,15,38,246,57,0
+3,70,1670018,kitchen,3,FloorPlan4,Find the bowl that is filled with liquid and is in the sink. It must be within about 1.5 meters of you.,grid/gain/base,均覆盖,33,34,34,11,260,24,8,50,51,51,10,137,39,0,17,18,18,20,233,48,0
+3,71,1671020,kitchen,3,FloorPlan7,Find the mug that is clean and is in the sink. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,17,18,18,5,300,32,11,189,190,190,4,300,90,0,278,279,279,5,300,109,0
+1,72,1672000,living,1,FloorPlan228,Find the laptop. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,64,65,65,71,300,20,15,167,168,168,10,260,79,0,92,93,93,9,300,79,0
+1,73,1673001,living,1,FloorPlan208,Find the laptop. It must be within about 1.5 meters of you.,grid/gain/base,均覆盖,67,68,68,9,300,20,16,106,107,107,29,300,97,0,48,49,49,10,300,114,0
+1,74,1674000,living,1,FloorPlan217,Find the box. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,64,65,65,19,269,60,1,183,190,190,17,229,66,0,49,50,50,18,300,91,0
+2,75,1675000,living,1,FloorPlan213,Find the box. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,49,50,50,17,300,27,14,92,93,93,17,300,100,0,53,54,54,17,300,103,0
+2,76,1676000,living,1,FloorPlan209,Find the book. It must be within about 1.5 meters of you.,grid/gain/base,新版新增,,,,0,300,11,17,185,186,186,10,300,92,0,222,223,223,6,300,95,0
+2,77,1677000,living,1,FloorPlan210,Find the box. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,104,105,105,81,300,17,16,,,,0,300,84,0,188,229,229,6,300,123,0
+3,78,1678000,living,1,FloorPlan229,Find the cell phone. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,18,27,27,10,300,22,15,146,153,153,9,300,91,0,101,109,109,10,300,104,1
+3,79,1679000,living,1,FloorPlan215,Find the box. It must be within about 1.5 meters of you.,grid/gain/base,均覆盖,33,34,34,76,300,9,17,24,28,28,14,300,93,0,99,100,100,7,300,119,0
+3,80,1680000,living,1,FloorPlan222,Find the laptop. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,49,50,50,14,300,19,15,48,51,51,14,164,52,0,82,83,83,14,300,75,0
+1,81,1681005,living,2,FloorPlan222,Find the laptop that is open. It must be within about 1.5 meters of you.,base/grid/gain,新版新增,,,,0,252,34,7,133,134,134,3,142,41,0,147,148,148,4,300,67,0
+1,82,1682002,living,2,FloorPlan211,Find the plate that is dirty. It must be within about 1.5 meters of you.,grid/gain/base,均覆盖,47,48,48,10,300,40,7,25,26,26,9,260,84,0,151,152,152,9,300,85,0
+1,83,1683003,living,2,FloorPlan219,Find the box that is open. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,48,49,49,15,300,22,15,62,63,63,23,289,97,0,48,49,49,22,300,97,0
+2,84,1684000,living,2,FloorPlan204,Find the laptop that is open. It must be within about 1.5 meters of you.,base/grid/gain,新版新增,,,,0,300,21,15,64,65,65,12,300,95,0,154,155,155,6,300,107,0
+2,85,1685000,living,2,FloorPlan204,Find the laptop that is open. It must be within about 1.5 meters of you.,grid/gain/base,新版新增,,,,0,300,2,19,50,51,51,9,300,93,0,234,235,235,7,300,107,0
+2,86,1686002,living,2,FloorPlan211,Find the laptop that is open. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,98,99,99,8,300,29,14,24,25,25,11,228,70,0,57,58,58,18,300,76,0
+3,87,1687001,living,2,FloorPlan207,Find the box that is closed. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,136,137,137,10,300,61,4,165,166,166,11,300,95,0,250,258,258,12,300,90,0
+3,88,1688000,living,2,FloorPlan202,Find the laptop that is turned off. It must be within about 1.5 meters of you.,grid/gain/base,均覆盖,33,34,34,15,300,48,8,156,157,157,14,229,70,0,36,37,37,11,300,91,0
+3,89,1689008,living,2,FloorPlan211,Find the cell phone that is turned off. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,43,44,44,82,300,7,21,20,21,21,8,231,70,0,50,51,51,9,300,103,0
+1,90,1690116,living,3,FloorPlan203,Find the book that is closed and is on the sofa. It must be within about 1.5 meters of you.,base/grid/gain,均未覆盖,,,,0,300,68,1,,,,0,300,90,0,,,,0,300,104,0
+1,91,1691004,living,3,FloorPlan207,Find the laptop that is closed and is on the sofa. It must be within about 1.5 meters of you.,grid/gain/base,新版新增,,,,0,300,7,19,257,258,258,7,291,98,0,158,166,166,8,300,85,0
+1,92,1692000,living,3,FloorPlan223,Find the plate that is clean and is on the coffee table. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,17,18,18,7,300,8,19,14,15,15,14,300,90,0,35,36,36,19,300,91,0
+2,93,1693090,living,3,FloorPlan211,Find the plate that is clean and is on the sofa. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,18,19,19,20,300,30,10,25,26,26,13,270,86,0,131,132,132,10,300,86,0
+2,94,1694007,living,3,FloorPlan211,Find the plate that is clean and is on the sofa. It must be within about 1.5 meters of you.,grid/gain/base,均覆盖,49,50,50,17,300,32,8,67,68,68,12,249,80,0,48,49,49,15,300,92,0
+2,95,1695006,living,3,FloorPlan228,Find the laptop that is turned off and is on the coffee table. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,119,120,120,37,300,39,9,88,89,89,28,231,71,0,60,61,61,35,300,86,0
+3,96,1696060,living,3,FloorPlan229,Find the laptop that is closed and is on the coffee table. It must be within about 1.5 meters of you.,base/grid/gain,均覆盖,34,35,36,62,300,16,17,103,104,104,36,300,93,1,46,47,47,28,300,102,1
+3,97,1697028,living,3,FloorPlan211,Find the cell phone that is turned on and is on the side table. It must be within about 1.5 meters of you.,grid/gain/base,均覆盖,18,19,19,9,300,8,20,75,76,76,17,258,92,0,48,49,49,24,300,98,0
+3,98,1698028,living,3,FloorPlan228,Find the plate that is dirty and is on the sofa. It must be within about 1.5 meters of you.,gain/base/grid,均覆盖,48,49,49,13,300,21,15,149,150,150,11,220,68,0,36,37,37,8,300,96,0

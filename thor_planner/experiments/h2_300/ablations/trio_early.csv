@@ -1,0 +1,133 @@
+split,case,id,seed,scene,room,level,instruction,arm,model,trigger,stop,elapsed,calls,local_commands,outcome,source
+rebuild33,0,seed0,0,FloorPlan428,bathroom,1,Find the soap bottle. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,9,9,9,9,0,stop_far,direct 2/10 trace
+rebuild33,0,seed0,0,FloorPlan428,bathroom,1,Find the soap bottle. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,,,147,425,0,no_stop,gated 2/4 trace prefix
+rebuild33,0,seed0,0,FloorPlan428,bathroom,1,Find the soap bottle. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,14,14,14,48,0,stop_far,gated 2/4 trace prefix
+rebuild33,0,seed0,0,FloorPlan428,bathroom,1,Find the soap bottle. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,14,17,17,48,3,stop_far,THOR direct
+rebuild33,1,seed1002,1002,FloorPlan417,bathroom,1,Find the spray bottle. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,12,12,12,12,0,stop_far,direct 2/10 trace
+rebuild33,1,seed1002,1002,FloorPlan417,bathroom,1,Find the spray bottle. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,,,300,824,0,no_stop,gated 2/4 trace prefix
+rebuild33,1,seed1002,1002,FloorPlan417,bathroom,1,Find the spray bottle. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,16,16,16,47,0,stop_empty,gated 2/4 trace prefix
+rebuild33,1,seed1002,1002,FloorPlan417,bathroom,1,Find the spray bottle. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,16,18,18,47,2,stop_empty,A1 branch
+rebuild33,2,seed2000,2000,FloorPlan415,bathroom,1,Find the candle. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,17,17,17,17,0,stop_empty,direct 2/10 trace
+rebuild33,2,seed2000,2000,FloorPlan415,bathroom,1,Find the candle. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,,,173,324,0,no_stop,gated 2/4 trace prefix
+rebuild33,2,seed2000,2000,FloorPlan415,bathroom,1,Find the candle. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,19,19,19,33,0,stop_far,gated 2/4 trace prefix
+rebuild33,2,seed2000,2000,FloorPlan415,bathroom,1,Find the candle. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,19,22,22,33,3,success,2/4 saved moves
+rebuild33,3,seed3010,3010,FloorPlan421,bathroom,2,Find the soap bottle that is next to the toilet. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,15,15,15,15,0,stop_far,direct 2/10 trace
+rebuild33,3,seed3010,3010,FloorPlan421,bathroom,2,Find the soap bottle that is next to the toilet. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,,,83,373,0,no_stop,gated 2/4 trace prefix
+rebuild33,3,seed3010,3010,FloorPlan421,bathroom,2,Find the soap bottle that is next to the toilet. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,3,3,3,27,0,false_stop,gated 2/4 trace prefix
+rebuild33,3,seed3010,3010,FloorPlan421,bathroom,2,Find the soap bottle that is next to the toilet. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,3,6,6,27,3,success,2/4 saved moves
+rebuild33,4,seed4001,4001,FloorPlan414,bathroom,2,Find the dish sponge that is on the counter. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,15,15,15,15,0,stop_far,direct 2/10 trace
+rebuild33,4,seed4001,4001,FloorPlan414,bathroom,2,Find the dish sponge that is on the counter. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,,,109,174,0,no_stop,gated 2/4 trace prefix
+rebuild33,4,seed4001,4001,FloorPlan414,bathroom,2,Find the dish sponge that is on the counter. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,28,28,28,87,0,success,gated 2/4 trace prefix
+rebuild33,4,seed4001,4001,FloorPlan414,bathroom,2,Find the dish sponge that is on the counter. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,28,31,31,87,3,success,2/4 saved moves
+rebuild33,5,seed5002,5002,FloorPlan421,bathroom,2,Find the dish sponge that is on the toilet. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,16,16,16,16,0,false_stop,direct 2/10 trace
+rebuild33,5,seed5002,5002,FloorPlan421,bathroom,2,Find the dish sponge that is on the toilet. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,,,115,348,0,no_stop,gated 2/4 trace prefix
+rebuild33,5,seed5002,5002,FloorPlan421,bathroom,2,Find the dish sponge that is on the toilet. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,16,16,16,52,0,false_stop,gated 2/4 trace prefix
+rebuild33,5,seed5002,5002,FloorPlan421,bathroom,2,Find the dish sponge that is on the toilet. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,16,18,18,52,2,stop_empty,2/4 saved moves
+rebuild33,6,seed6000,6000,FloorPlan306,bedroom,1,Find the cell phone. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,6,6,6,6,0,stop_far,direct 2/10 trace
+rebuild33,6,seed6000,6000,FloorPlan306,bedroom,1,Find the cell phone. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,,,300,503,0,no_stop,gated 2/4 trace prefix
+rebuild33,6,seed6000,6000,FloorPlan306,bedroom,1,Find the cell phone. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,47,47,47,79,0,stop_far,gated 2/4 trace prefix
+rebuild33,6,seed6000,6000,FloorPlan306,bedroom,1,Find the cell phone. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,47,50,50,79,3,success,THOR direct
+rebuild33,7,seed7000,7000,FloorPlan311,bedroom,1,Find the book. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,30,30,30,30,0,stop_far,direct 2/10 trace
+rebuild33,7,seed7000,7000,FloorPlan311,bedroom,1,Find the book. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,,,300,309,0,no_stop,gated 2/4 trace prefix
+rebuild33,7,seed7000,7000,FloorPlan311,bedroom,1,Find the book. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,,,300,337,0,no_stop,gated 2/4 trace prefix
+rebuild33,7,seed7000,7000,FloorPlan311,bedroom,1,Find the book. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,,,300,337,0,no_stop,gated 2/4 trace prefix
+rebuild33,8,seed8001,8001,FloorPlan319,bedroom,1,Find the cell phone. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,15,15,15,15,0,stop_far,direct 2/10 trace
+rebuild33,8,seed8001,8001,FloorPlan319,bedroom,1,Find the cell phone. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,,,300,834,0,no_stop,gated 2/4 trace prefix
+rebuild33,8,seed8001,8001,FloorPlan319,bedroom,1,Find the cell phone. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,28,28,28,74,0,success,gated 2/4 trace prefix
+rebuild33,8,seed8001,8001,FloorPlan319,bedroom,1,Find the cell phone. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,28,31,31,74,3,success,THOR verified
+rebuild33,9,seed9000,9000,FloorPlan312,bedroom,2,Find the cell phone that is turned off. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,7,7,7,7,0,false_stop,direct 2/10 trace
+rebuild33,9,seed9000,9000,FloorPlan312,bedroom,2,Find the cell phone that is turned off. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,,,198,567,0,no_stop,gated 2/4 trace prefix
+rebuild33,9,seed9000,9000,FloorPlan312,bedroom,2,Find the cell phone that is turned off. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,23,23,23,85,0,false_stop,gated 2/4 trace prefix
+rebuild33,9,seed9000,9000,FloorPlan312,bedroom,2,Find the cell phone that is turned off. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,23,25,25,85,2,false_stop,2/4 saved moves
+rebuild33,10,seed10003,10003,FloorPlan328,bedroom,2,Find the cell phone that is on the side table. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,20,20,20,20,0,false_stop,direct 2/10 trace
+rebuild33,10,seed10003,10003,FloorPlan328,bedroom,2,Find the cell phone that is on the side table. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,,,196,518,0,no_stop,gated 2/4 trace prefix
+rebuild33,10,seed10003,10003,FloorPlan328,bedroom,2,Find the cell phone that is on the side table. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,46,46,46,164,0,success,gated 2/4 trace prefix
+rebuild33,10,seed10003,10003,FloorPlan328,bedroom,2,Find the cell phone that is on the side table. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,46,48,48,164,2,stop_empty,A1 branch
+rebuild33,11,seed11008,11008,FloorPlan314,bedroom,2,Find the book that is closed. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,14,14,14,14,0,stop_far,direct 2/10 trace
+rebuild33,11,seed11008,11008,FloorPlan314,bedroom,2,Find the book that is closed. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,,,194,275,0,no_stop,gated 2/4 trace prefix
+rebuild33,11,seed11008,11008,FloorPlan314,bedroom,2,Find the book that is closed. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,,,194,562,0,no_stop,gated 2/4 trace prefix
+rebuild33,11,seed11008,11008,FloorPlan314,bedroom,2,Find the book that is closed. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,,,194,562,0,no_stop,gated 2/4 trace prefix
+rebuild33,12,seed12009,12009,FloorPlan325,bedroom,3,Find the cell phone that is turned on and is on the bed. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,60,60,60,60,0,false_stop,direct 2/10 trace
+rebuild33,12,seed12009,12009,FloorPlan325,bedroom,3,Find the cell phone that is turned on and is on the bed. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,,,300,625,0,no_stop,gated 2/4 trace prefix
+rebuild33,12,seed12009,12009,FloorPlan325,bedroom,3,Find the cell phone that is turned on and is on the bed. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,,,300,719,0,no_stop,gated 2/4 trace prefix
+rebuild33,12,seed12009,12009,FloorPlan325,bedroom,3,Find the cell phone that is turned on and is on the bed. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,,,300,719,0,no_stop,gated 2/4 trace prefix
+rebuild33,13,seed13018,13018,FloorPlan315,bedroom,3,Find the laptop that is closed and is next to the alarm clock. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,44,44,44,44,0,success,direct 2/10 trace
+rebuild33,13,seed13018,13018,FloorPlan315,bedroom,3,Find the laptop that is closed and is next to the alarm clock. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,,,216,502,0,no_stop,gated 2/4 trace prefix
+rebuild33,13,seed13018,13018,FloorPlan315,bedroom,3,Find the laptop that is closed and is next to the alarm clock. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,18,18,18,103,0,success,gated 2/4 trace prefix
+rebuild33,13,seed13018,13018,FloorPlan315,bedroom,3,Find the laptop that is closed and is next to the alarm clock. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,18,19,19,103,1,success,2/4 saved moves
+rebuild33,14,seed14002,14002,FloorPlan301,bedroom,3,Find the cell phone that is turned on and is on the dresser. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,,,300,300,0,no_stop,direct 2/10 trace
+rebuild33,14,seed14002,14002,FloorPlan301,bedroom,3,Find the cell phone that is turned on and is on the dresser. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,,,300,331,0,no_stop,gated 2/4 trace prefix
+rebuild33,14,seed14002,14002,FloorPlan301,bedroom,3,Find the cell phone that is turned on and is on the dresser. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,,,300,330,0,no_stop,gated 2/4 trace prefix
+rebuild33,14,seed14002,14002,FloorPlan301,bedroom,3,Find the cell phone that is turned on and is on the dresser. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,,,300,330,0,no_stop,gated 2/4 trace prefix
+rebuild33,15,seed15000,15000,FloorPlan27,kitchen,1,Find the bowl. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,13,13,13,13,0,stop_empty,direct 2/10 trace
+rebuild33,15,seed15000,15000,FloorPlan27,kitchen,1,Find the bowl. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,35,35,35,98,0,success,gated 2/4 trace prefix
+rebuild33,15,seed15000,15000,FloorPlan27,kitchen,1,Find the bowl. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,33,33,33,65,0,stop_far,gated 2/4 trace prefix
+rebuild33,15,seed15000,15000,FloorPlan27,kitchen,1,Find the bowl. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,33,35,35,65,2,success,2/4 saved moves
+rebuild33,16,seed16000,16000,FloorPlan8,kitchen,1,Find the mug. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,7,7,7,7,0,stop_far,direct 2/10 trace
+rebuild33,16,seed16000,16000,FloorPlan8,kitchen,1,Find the mug. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,81,81,81,185,0,success,gated 2/4 trace prefix
+rebuild33,16,seed16000,16000,FloorPlan8,kitchen,1,Find the mug. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,81,81,81,163,0,success,gated 2/4 trace prefix
+rebuild33,16,seed16000,16000,FloorPlan8,kitchen,1,Find the mug. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,81,83,83,163,2,success,A1 branch
+rebuild33,17,seed17000,17000,FloorPlan13,kitchen,1,Find the cup. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,42,42,42,42,0,stop_empty,direct 2/10 trace
+rebuild33,17,seed17000,17000,FloorPlan13,kitchen,1,Find the cup. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,257,257,257,532,0,stop_empty,gated 2/4 trace prefix
+rebuild33,17,seed17000,17000,FloorPlan13,kitchen,1,Find the cup. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,81,81,81,156,0,success,gated 2/4 trace prefix
+rebuild33,17,seed17000,17000,FloorPlan13,kitchen,1,Find the cup. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,81,83,83,156,2,success,2/4 saved moves
+rebuild33,18,seed18000,18000,FloorPlan12,kitchen,2,Find the mug that is clean. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,,,195,195,0,no_stop,direct 2/10 trace
+rebuild33,18,seed18000,18000,FloorPlan12,kitchen,2,Find the mug that is clean. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,,,195,470,0,no_stop,gated 2/4 trace prefix
+rebuild33,18,seed18000,18000,FloorPlan12,kitchen,2,Find the mug that is clean. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,36,36,36,115,0,stop_far,gated 2/4 trace prefix
+rebuild33,18,seed18000,18000,FloorPlan12,kitchen,2,Find the mug that is clean. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,36,38,38,115,2,success,2/4 saved moves
+rebuild33,19,seed19000,19000,FloorPlan2,kitchen,2,Find the mug that is filled with liquid. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,79,79,79,79,0,success,direct 2/10 trace
+rebuild33,19,seed19000,19000,FloorPlan2,kitchen,2,Find the mug that is filled with liquid. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,,,300,611,0,no_stop,gated 2/4 trace prefix
+rebuild33,19,seed19000,19000,FloorPlan2,kitchen,2,Find the mug that is filled with liquid. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,,,300,629,0,no_stop,gated 2/4 trace prefix
+rebuild33,19,seed19000,19000,FloorPlan2,kitchen,2,Find the mug that is filled with liquid. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,,,300,629,0,no_stop,gated 2/4 trace prefix
+rebuild33,20,seed20000,20000,FloorPlan14,kitchen,2,Find the cup that is next to the coffee machine. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,32,32,32,32,0,stop_far,direct 2/10 trace
+rebuild33,20,seed20000,20000,FloorPlan14,kitchen,2,Find the cup that is next to the coffee machine. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,68,68,68,256,0,success,gated 2/4 trace prefix
+rebuild33,20,seed20000,20000,FloorPlan14,kitchen,2,Find the cup that is next to the coffee machine. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,49,49,49,160,0,stop_far,gated 2/4 trace prefix
+rebuild33,20,seed20000,20000,FloorPlan14,kitchen,2,Find the cup that is next to the coffee machine. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,49,51,51,160,2,stop_far,A1 branch
+rebuild33,21,seed21002,21002,FloorPlan12,kitchen,3,Find the mug that is dirty and is in the sink. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,14,14,14,14,0,stop_far,direct 2/10 trace
+rebuild33,21,seed21002,21002,FloorPlan12,kitchen,3,Find the mug that is dirty and is in the sink. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,,,207,502,0,no_stop,gated 2/4 trace prefix
+rebuild33,21,seed21002,21002,FloorPlan12,kitchen,3,Find the mug that is dirty and is in the sink. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,53,53,53,207,0,success,gated 2/4 trace prefix
+rebuild33,21,seed21002,21002,FloorPlan12,kitchen,3,Find the mug that is dirty and is in the sink. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,53,55,55,207,2,success,2/4 saved moves
+rebuild33,22,seed22000,22000,FloorPlan12,kitchen,3,Find the bowl that is dirty and is next to the toaster. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,,,225,225,0,no_stop,direct 2/10 trace
+rebuild33,22,seed22000,22000,FloorPlan12,kitchen,3,Find the bowl that is dirty and is next to the toaster. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,66,66,66,342,0,success,gated 2/4 trace prefix
+rebuild33,22,seed22000,22000,FloorPlan12,kitchen,3,Find the bowl that is dirty and is next to the toaster. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,69,69,69,326,0,success,gated 2/4 trace prefix
+rebuild33,22,seed22000,22000,FloorPlan12,kitchen,3,Find the bowl that is dirty and is next to the toaster. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,69,70,70,326,1,success,2/4 saved moves
+rebuild33,23,seed23000,23000,FloorPlan21,kitchen,3,Find the mug that is dirty and is filled with liquid. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,,,218,218,0,no_stop,direct 2/10 trace
+rebuild33,23,seed23000,23000,FloorPlan21,kitchen,3,Find the mug that is dirty and is filled with liquid. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,,,218,542,0,no_stop,gated 2/4 trace prefix
+rebuild33,23,seed23000,23000,FloorPlan21,kitchen,3,Find the mug that is dirty and is filled with liquid. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,,,218,670,0,no_stop,gated 2/4 trace prefix
+rebuild33,23,seed23000,23000,FloorPlan21,kitchen,3,Find the mug that is dirty and is filled with liquid. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,,,218,670,0,no_stop,gated 2/4 trace prefix
+rebuild33,24,seed24000,24000,FloorPlan216,living,1,Find the laptop. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,34,34,34,34,0,stop_far,direct 2/10 trace
+rebuild33,24,seed24000,24000,FloorPlan216,living,1,Find the laptop. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,,,300,495,0,no_stop,gated 2/4 trace prefix
+rebuild33,24,seed24000,24000,FloorPlan216,living,1,Find the laptop. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,81,81,81,186,0,stop_far,gated 2/4 trace prefix
+rebuild33,24,seed24000,24000,FloorPlan216,living,1,Find the laptop. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,81,83,83,186,2,stop_far,A1 branch
+rebuild33,25,seed25000,25000,FloorPlan214,living,1,Find the plate. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,22,22,22,22,0,stop_empty,direct 2/10 trace
+rebuild33,25,seed25000,25000,FloorPlan214,living,1,Find the plate. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,,,300,774,0,no_stop,gated 2/4 trace prefix
+rebuild33,25,seed25000,25000,FloorPlan214,living,1,Find the plate. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,,,300,843,0,no_stop,gated 2/4 trace prefix
+rebuild33,25,seed25000,25000,FloorPlan214,living,1,Find the plate. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,,,300,843,0,no_stop,gated 2/4 trace prefix
+rebuild33,26,seed26000,26000,FloorPlan206,living,1,Find the bowl. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,7,7,7,7,0,stop_empty,direct 2/10 trace
+rebuild33,26,seed26000,26000,FloorPlan206,living,1,Find the bowl. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,,,300,1030,0,no_stop,gated 2/4 trace prefix
+rebuild33,26,seed26000,26000,FloorPlan206,living,1,Find the bowl. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,31,31,31,84,0,stop_far,gated 2/4 trace prefix
+rebuild33,26,seed26000,26000,FloorPlan206,living,1,Find the bowl. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,31,34,34,84,3,success,2/4 saved moves
+rebuild33,27,seed27001,27001,FloorPlan218,living,2,Find the plate that is dirty. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,101,101,101,101,0,stop_far,direct 2/10 trace
+rebuild33,27,seed27001,27001,FloorPlan218,living,2,Find the plate that is dirty. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,,,300,516,0,no_stop,gated 2/4 trace prefix
+rebuild33,27,seed27001,27001,FloorPlan218,living,2,Find the plate that is dirty. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,,,300,377,0,no_stop,gated 2/4 trace prefix
+rebuild33,27,seed27001,27001,FloorPlan218,living,2,Find the plate that is dirty. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,,,300,377,0,no_stop,gated 2/4 trace prefix
+rebuild33,28,seed28001,28001,FloorPlan218,living,2,Find the plate that is dirty. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,172,172,172,172,0,false_stop,direct 2/10 trace
+rebuild33,28,seed28001,28001,FloorPlan218,living,2,Find the plate that is dirty. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,,,300,661,0,no_stop,gated 2/4 trace prefix
+rebuild33,28,seed28001,28001,FloorPlan218,living,2,Find the plate that is dirty. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,,,300,421,0,no_stop,gated 2/4 trace prefix
+rebuild33,28,seed28001,28001,FloorPlan218,living,2,Find the plate that is dirty. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,,,300,421,0,no_stop,gated 2/4 trace prefix
+rebuild33,29,seed29005,29005,FloorPlan218,living,2,Find the box that is closed. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,12,12,12,12,0,stop_empty,direct 2/10 trace
+rebuild33,29,seed29005,29005,FloorPlan218,living,2,Find the box that is closed. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,189,189,189,474,0,success,gated 2/4 trace prefix
+rebuild33,29,seed29005,29005,FloorPlan218,living,2,Find the box that is closed. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,,,300,574,0,no_stop,gated 2/4 trace prefix
+rebuild33,29,seed29005,29005,FloorPlan218,living,2,Find the box that is closed. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,,,300,574,0,no_stop,gated 2/4 trace prefix
+rebuild33,30,seed30008,30008,FloorPlan201,living,3,Find the plate that is clean and is on the sofa. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,44,44,44,44,0,false_stop,direct 2/10 trace
+rebuild33,30,seed30008,30008,FloorPlan201,living,3,Find the plate that is clean and is on the sofa. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,,,300,939,0,no_stop,gated 2/4 trace prefix
+rebuild33,30,seed30008,30008,FloorPlan201,living,3,Find the plate that is clean and is on the sofa. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,43,43,43,167,0,false_stop,gated 2/4 trace prefix
+rebuild33,30,seed30008,30008,FloorPlan201,living,3,Find the plate that is clean and is on the sofa. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,43,46,46,167,3,false_stop,2/4 saved moves
+rebuild33,31,seed31027,31027,FloorPlan230,living,3,Find the plate that is dirty and is on the sofa. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,60,60,60,60,0,success,direct 2/10 trace
+rebuild33,31,seed31027,31027,FloorPlan230,living,3,Find the plate that is dirty and is on the sofa. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,,,300,834,0,no_stop,gated 2/4 trace prefix
+rebuild33,31,seed31027,31027,FloorPlan230,living,3,Find the plate that is dirty and is on the sofa. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,,,300,706,0,no_stop,gated 2/4 trace prefix
+rebuild33,31,seed31027,31027,FloorPlan230,living,3,Find the plate that is dirty and is on the sofa. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,,,300,706,0,no_stop,gated 2/4 trace prefix
+rebuild33,32,seed32019,32019,FloorPlan214,living,3,Find the plate that is dirty and is on the sofa. It must be within about 1.5 meters of you.,sol_direct,openai/gpt-6-sol,,,300,300,0,no_stop,direct 2/10 trace
+rebuild33,32,seed32019,32019,FloorPlan214,living,3,Find the plate that is dirty and is on the sofa. It must be within about 1.5 meters of you.,sol_gated,openai/gpt-6-sol,,,300,317,0,no_stop,gated 2/4 trace prefix
+rebuild33,32,seed32019,32019,FloorPlan214,living,3,Find the plate that is dirty and is on the sofa. It must be within about 1.5 meters of you.,plus_gated,qwen3-vl-plus,,,300,300,0,no_stop,gated 2/4 trace prefix
+rebuild33,32,seed32019,32019,FloorPlan214,living,3,Find the plate that is dirty and is on the sofa. It must be within about 1.5 meters of you.,plus_center,qwen3-vl-plus,,,300,300,0,no_stop,gated 2/4 trace prefix
