@@ -18,7 +18,7 @@ That gives 80 episodes with no API or infrastructure failures, run with code at 
 
 The rates are:
 - **Target found** = A / n.
-- **Paper rule** = (A + D) / n. MP5 Sec. 4.1 counts only two cases as failures: "There is an observation that meets all the conditions, but the agent does not end the task" (C) and "The last observation does not meet all the conditions, yet the agent ends the task" (B); "Otherwise" the task succeeds. The observations are the ones active perception retains, i.e. the frames of the perception calls (`inspected_steps` in each episode).
+- **Paper rule** = (A + D) / n. MP5 Sec. 4.1 counts only two cases as failures: "There is an observation that meets all the conditions, but the agent does not end the task" (C) and "The last observation does not meet all the conditions, yet the agent ends the task" (B); "Otherwise" the task succeeds. The observations are the ones active perception retains, i.e. the frames of the perception calls (`inspected_steps` in each episode). An episode that stops on a met frame counts as a success even if an earlier inspected frame also met SR-a; finding 5 gives the stricter reading.
 
 A death counts as a failure in both rates; the paper's rule for these tasks does not mention deaths. Judging every frame instead of the inspected ones gives the stricter *every-frame* variant (finding 3).
 
@@ -54,7 +54,9 @@ Categories: A 37, B 0, C 0, D 38, E 5. Judged on every frame, 5 of the D are C, 
    - **B = 0 and C = 0:** the oracle reads the same rays as the judge. No episode timed out after a frame the Percipient was asked about met SR-a.
    - **The every-frame misses (5) are one trajectory:** in the seed-19 plains world, a pig is in view only at steps 502–514. MP5 called the Percipient at steps 487 and 524, once per ~37-step Find iteration. The paper's rule does not see these frames, so the 5 episodes pass it.
 4. **All deaths are from cactus** in the desert x-3 tasks (5). `/difficulty peaceful` does not prevent cactus damage.
-5. **The paper rule (94%) does not measure finding.** The oracle makes neither of the paper's two errors, so its only failures under the rule are the 5 deaths, and all 38 timeouts pass. That is within the paper's MP5 range (91.0–98.5% per level), while the oracle found the target in 46% of episodes.
+5. **The paper rule (94%) does not measure finding.** As scored here, the oracle makes neither of the paper's two errors, so its only failures under the rule are the 5 deaths, and all 38 timeouts pass. That is within the paper's MP5 range (91.0–98.5% per level), while the oracle found the target in 46% of episodes.
+   - **A stricter reading gives 62/80 (77.5%).** The paper's first failure case can also be read as moving on from *any* met observation, even if the agent stops correctly later. That fails 13 of the 37 A episodes, all tree tasks, and leaves 16, 15, 16 and 15 of 20 on levels 1–4.
+   - **Why the agent moved on:** in 11 of the 13, the earlier inspected frames showed leaves but no wood. The judge accepts leaves as a tree; the agent stopped only once wood was in view. In the other 2 (1-1, seeds 29 and 39), wood had already been reported. Asking twice about the same view without moving (3-2 seeds 9 and 49, 4-2 seed 9) is not counted.
 6. **Even with perfect perception, MP5's controller caps target found at 46%; perception errors can only lower it further.** For comparison, lfnav's rule controller C1, also with ground-truth perception, scored 10/10 SR-b on 1-3 and 1-4 easy under `main.yaml` ([`report_c1_main.md`](../lfnav_basline/report_c1_main.md), 2026-11-12, older commit). MP5 got 4/10 SR-a and 0/10 SR-b on the same cells.
 
 ## Start-up ablation: prediction
